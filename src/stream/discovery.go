@@ -1,0 +1,149 @@
+package stream
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/binary"
+	"encoding/hex"
+	"fmt"
+	"net"
+	"sort"
+	"strconv"
+	"time"
+
+	"golang.org/x/net/ipv4"
+)
+
+const DiscoveryPort = 10010
+const discoveryGroup = "239.255.77.77"
+const discoverySize = 56
+
+// Candidate is unauthenticated discovery data. PAKE must succeed before use.
+type Candidate struct{ Address, Room string }
+
+func discoveryInterfaces() []net.Interface {
+	all, _ := net.Interfaces()
+	var result []net.Interface
+	for _, i := range all {
+		if i.Flags&net.FlagUp != 0 && i.Flags&net.FlagMulticast != 0 {
+			result = append(result, i)
+		}
+	}
+	return result
+}
+
+// Advertise answers bounded LAN queries. No invitation/password is advertised.
+// It returns when ctx is canceled or the socket fails.
+func Advertise(ctx context.Context, address, room string) error {
+	_, portText, err := net.SplitHostPort(address)
+	if err != nil {
+		return err
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil || port < 1 || port > 65535 {
+		return fmt.Errorf("invalid stream listener port")
+	}
+	roomBytes, err := hex.DecodeString(room)
+	if err != nil || len(roomBytes) != 32 {
+		return fmt.Errorf("invalid stream room")
+	}
+	group := &net.UDPAddr{IP: net.ParseIP(discoveryGroup), Port: DiscoveryPort}
+	conn, err := net.ListenMulticastUDP("udp4", nil, group)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	pc := ipv4.NewPacketConn(conn)
+	for _, i := range discoveryInterfaces() {
+		_ = pc.JoinGroup(&i, group)
+	}
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
+	buf := make([]byte, discoverySize+1)
+	// Global rate limit bounds amplification and work even with spoofed senders.
+	var lastReply time.Time
+	for {
+		n, from, e := conn.ReadFromUDP(buf)
+		if e != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return e
+		}
+		if n != discoverySize || !bytes.Equal(buf[:4], []byte{'C', 'S', 1, 0}) || from.IP.IsUnspecified() || from.IP.IsMulticast() || time.Since(lastReply) < 50*time.Millisecond {
+			continue
+		}
+		lastReply = time.Now()
+		reply := make([]byte, discoverySize)
+		copy(reply, buf[:20])
+		reply[3] = 1
+		copy(reply[20:52], roomBytes)
+		binary.BigEndian.PutUint16(reply[52:54], uint16(port))
+		_ = conn.SetWriteDeadline(time.Now().Add(time.Second))
+		_, _ = conn.WriteToUDP(reply, from)
+	}
+}
+
+// Discover performs a finite search, sending on every multicast-capable IPv4
+// interface. Responses are matched to a random query; they remain untrusted.
+func Discover(ctx context.Context, duration time.Duration) ([]Candidate, error) {
+	ctx, cancel := context.WithTimeout(ctx, duration)
+	defer cancel()
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero})
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
+	pc := ipv4.NewPacketConn(conn)
+	_ = pc.SetMulticastTTL(1)
+	_ = pc.SetMulticastLoopback(true)
+	query := make([]byte, discoverySize)
+	copy(query, []byte{'C', 'S', 1, 0})
+	if _, err = rand.Read(query[4:20]); err != nil {
+		return nil, err
+	}
+	group := &net.UDPAddr{IP: net.ParseIP(discoveryGroup), Port: DiscoveryPort}
+	found := map[string]Candidate{}
+	buf := make([]byte, discoverySize+1)
+	for ctx.Err() == nil {
+		for _, i := range discoveryInterfaces() {
+			if pc.SetMulticastInterface(&i) == nil {
+				_, _ = conn.WriteToUDP(query, group)
+			}
+		}
+		until := time.Now().Add(500 * time.Millisecond)
+		_ = conn.SetReadDeadline(until)
+		for {
+			n, from, e := conn.ReadFromUDP(buf)
+			if e != nil {
+				if ne, ok := e.(net.Error); ok && ne.Timeout() {
+					break
+				}
+				if ctx.Err() != nil {
+					break
+				}
+				return nil, e
+			}
+			if n != discoverySize || !bytes.Equal(buf[:4], []byte{'C', 'S', 1, 1}) || !bytes.Equal(buf[4:20], query[4:20]) || buf[54] != 0 || buf[55] != 0 || from.IP.IsUnspecified() || from.IP.IsMulticast() {
+				continue
+			}
+			port := binary.BigEndian.Uint16(buf[52:54])
+			if port == 0 {
+				continue
+			}
+			candidate := Candidate{Address: net.JoinHostPort(from.IP.String(), strconv.Itoa(int(port))), Room: hex.EncodeToString(buf[20:52])}
+			if len(found) < 64 {
+				found[candidate.Address+candidate.Room] = candidate
+			}
+		}
+	}
+	result := make([]Candidate, 0, len(found))
+	for _, candidate := range found {
+		result = append(result, candidate)
+	}
+	sort.Slice(result, func(i, j int) bool { return result[i].Address < result[j].Address })
+	return result, nil
+}

@@ -1,0 +1,33 @@
+package cli
+
+import (
+	"github.com/schollz/croc/v11/internal/cli"
+	"testing"
+)
+
+func TestStreamOptions(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		ok   bool
+	}{
+		{[]string{"croc", "stream"}, true},
+		{[]string{"croc", "--yes", "stream", "--test-source"}, true},
+		{[]string{"croc", "stream", "--join", "--connect", "127.0.0.1:1234"}, true},
+		{[]string{"croc", "stream", "--connect", "127.0.0.1:1234"}, false},
+		{[]string{"croc", "stream", "--join", "--camera", "/dev/video0"}, false},
+		{[]string{"croc", "stream", "--audio-only", "--camera", "/dev/video0"}, false},
+		{[]string{"croc", "--relay", "localhost:9009", "stream"}, false},
+		{[]string{"croc", "stream", "secret-code"}, false},
+	} {
+		app := newApp()
+		for _, cmd := range app.Commands {
+			if cmd.Name == "stream" {
+				cmd.Action = func(c *cli.Context) error { return validateStreamOptions(c) }
+			}
+		}
+		err := app.Run(tc.args)
+		if (err == nil) != tc.ok {
+			t.Fatalf("%v: %v", tc.args, err)
+		}
+	}
+}

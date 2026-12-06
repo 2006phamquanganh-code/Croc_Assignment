@@ -55,7 +55,7 @@ func newApp() *cli.App {
 	app.Name = "croc"
 	app.Version = Version
 	app.Compiled = time.Now()
-	app.Usage = "securely transfer files, chat, or share a terminal"
+	app.Usage = "securely transfer files, chat, stream on LAN, or share a terminal"
 	app.UsageText = `croc [GLOBAL OPTIONS] [COMMAND] [COMMAND OPTIONS] [filename(s) or folder]
 
    USAGE EXAMPLES:
@@ -86,12 +86,19 @@ func newApp() *cli.App {
    Join an encrypted chat:
       croc chat --join
 
+   Stream camera/audio on a Linux LAN:
+      croc stream
+
+   Watch a LAN stream:
+      croc stream --join
+
    Share a terminal:
       croc ssh
 
    Join a shared terminal:
       CROC_SECRET=six-word-invitation croc ssh`
 	app.Commands = []*cli.Command{
+		streamCommand(),
 		{
 			Name:        "send",
 			Usage:       "send file(s), or folder (see options with croc send -h)",

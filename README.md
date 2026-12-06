@@ -269,6 +269,88 @@ received an independent security audit.
 See the [secure chat specification](src/docs/SECURE_CHAT_SPEC.md) for the wire
 protocol, limits and validation plan.
 
+### LAN camera and audio streaming (v1, Linux)
+
+Build this branch on both machines. Install `ffmpeg` on the sender and `ffplay`
+on the viewer; microphone selection also uses `pactl` with PulseAudio or
+PipeWire's PulseAudio service. Start the sender:
+
+```bash
+croc stream
+```
+
+Choose a V4L2 camera, then whether to enable a microphone. Share the printed
+six-word invitation privately. On the other Linux machine, on the same LAN:
+
+```bash
+croc stream --join
+```
+
+The viewer discovers available senders, selects a session and enters the
+invitation at a hidden prompt. After authentication, accept opening the player.
+The sender then confirms starting capture. Video and audio play in a separate
+ffplay window; closing that window or pressing Ctrl+C ends the session and
+stops capture. Invitations are single-use, with at most eight failed
+authentication attempts and a two-hour session limit.
+
+V1 sends one way using fixed H.264 video at **640x480, 25 fps, 1 Mbit/s** and
+optional **AAC mono audio at 48 kHz, 64 kbit/s**, packaged as MPEG-TS. Quality
+selection is planned for v2. Camera input is scaled to the fixed output size;
+unsupported devices report FFmpeg diagnostics. There is no recording feature.
+
+Explicit devices and audio-only capture are also supported:
+
+```bash
+croc stream --camera /dev/video0 --mic
+croc stream --audio-only
+croc stream --camera /dev/video0 --microphone SOURCE_NAME
+```
+
+This mode uses **no relay**. Discovery uses IPv4 multicast
+`239.255.77.77:10010/UDP`; control uses a direct TCP listener and media uses
+direct encrypted UDP on negotiated ephemeral ports. Discovery is only a hint:
+PAKE verifies the invitation, and HKDF derives separate AES-GCM keys for
+control, media and each direction. Media packets tolerate loss/reordering and
+reject tampering/replay. The application protocol is described in
+[`src/stream/doc.go`](src/stream/doc.go).
+
+If multicast is blocked, use the sender's printed direct address:
+
+```bash
+croc stream --listen 0.0.0.0:10011
+croc stream --join --connect 192.168.1.10:10011
+```
+
+Both machines must permit the direct TCP/UDP traffic. `--connect` bypasses
+discovery; it does not bypass wireless client isolation or blocked media ports.
+V1 does not implement NAT traversal, Internet relaying, browsers, full WebRTC
+or automatic quality adaptation. Poor Wi-Fi can cause visible/audio corruption
+until decoder recovery. Existing file, chat, SSH and relay modes keep their
+existing transports.
+
+For a test pattern without opening a camera or microphone:
+
+```bash
+croc --yes stream --test-source --mic
+```
+
+The viewer joins normally. For scripted use, `CROC_SECRET` supplies the viewer's
+invitation and global `--yes` skips start/player confirmations. Set secrets
+without recording them in shell history. A local smoke test uses synthetic
+media and SDL's dummy video/audio drivers (no device capture or visible window):
+
+```bash
+go build -o /tmp/croc-stream .
+python3 scripts/test-stream-local.py --binary /tmp/croc-stream
+CROC_STREAM_MEDIA_TEST=1 go test -race ./src/stream/...
+CROC_STREAM_LAN_TEST=1 go test ./src/stream -run TestLANDiscovery -v
+```
+
+Before treating a new platform/device as supported, test a real camera and
+microphone on two LAN machines, all three track combinations, disconnects,
+player close and Ctrl+C. Measure visible/audio latency and lip sync; the
+automated synthetic tests cannot verify physical capture or speaker playback.
+
 ### Share a terminal with `croc ssh`
 
 On Linux, macOS, FreeBSD, or OpenBSD, start a shared terminal with:

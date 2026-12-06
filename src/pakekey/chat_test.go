@@ -6,7 +6,7 @@ import (
 )
 
 func TestChatAgreementAndPurposeSeparation(t *testing.T) {
-	for _, purposeB := range []string{PurposeChatV1, PurposeTransfer, PurposeSSH} {
+	for _, purposeB := range []string{PurposeChatV1, PurposeTransfer, PurposeSSH, PurposeStreamV1} {
 		t.Run(purposeB, func(t *testing.T) {
 			a, err := Init([]byte("chat password"), 0, "p256", PurposeChatV1, "room")
 			if err != nil {

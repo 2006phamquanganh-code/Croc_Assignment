@@ -1,0 +1,143 @@
+package stream
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"errors"
+	"net"
+	"time"
+
+	"github.com/schollz/croc/v11/src/codephrase"
+	"github.com/schollz/croc/v11/src/comm"
+	"github.com/schollz/croc/v11/src/pakekey"
+)
+
+const handshakeMarker = "croc-stream-v1\x00"
+
+var errAuthentication = errors.New("stream authentication failed; check the invitation")
+
+type channelKeys struct{ controlSend, controlReceive, udpSend, udpReceive *packetCipher }
+
+// Handshake frames use a fixed binary schema; only PAKE values are variable.
+// Client is PAKE role A (receiver), host is role B (sender), as in croc.
+func handshake(ctx context.Context, conn net.Conn, invitation string, host bool) (*comm.Comm, channelKeys, error) {
+	var out channelKeys
+	components, err := codephrase.ParseStream(invitation)
+	if err != nil {
+		return nil, out, err
+	}
+	role := 0
+	if host {
+		role = 1
+	}
+	peer, err := pakekey.Init([]byte(components.PAKEPassphrase), role, "p256", pakekey.PurposeStreamV1, components.RoomName)
+	if err != nil {
+		return nil, out, err
+	}
+	c := comm.New(conn)
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
+	deadline := time.Now().Add(10 * time.Second)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	if err := conn.SetWriteDeadline(deadline); err != nil {
+		return nil, out, err
+	}
+	send := func(b []byte) error { return c.Send(append([]byte(handshakeMarker), b...)) }
+	recv := func() ([]byte, error) {
+		b, e := c.ReceiveWithDeadlineLimit(deadline, 8192)
+		if e != nil {
+			return nil, e
+		}
+		if !bytes.HasPrefix(b, []byte(handshakeMarker)) {
+			return nil, errAuthentication
+		}
+		return b[len(handshakeMarker):], nil
+	}
+	var x, y, salt []byte
+	if host {
+		x, err = recv()
+		if err != nil {
+			return nil, out, err
+		}
+		if len(x) == 0 || len(x) > 4096 || peer.Update(x) != nil {
+			return nil, out, errAuthentication
+		}
+		y = append([]byte(nil), peer.Bytes()...)
+		salt = make([]byte, pakekey.SaltSize)
+		if _, err = rand.Read(salt); err != nil {
+			return nil, out, err
+		}
+		if err = send(append(append([]byte(nil), salt...), y...)); err != nil {
+			return nil, out, err
+		}
+	} else {
+		x = append([]byte(nil), peer.Bytes()...)
+		if err = send(x); err != nil {
+			return nil, out, err
+		}
+		response, e := recv()
+		if e != nil {
+			return nil, out, e
+		}
+		if len(response) <= pakekey.SaltSize || len(response) > pakekey.SaltSize+4096 {
+			return nil, out, errAuthentication
+		}
+		salt, y = response[:pakekey.SaltSize], response[pakekey.SaltSize:]
+		if peer.Update(y) != nil {
+			return nil, out, errAuthentication
+		}
+	}
+	shared, err := peer.SessionKey()
+	if err != nil {
+		return nil, out, errAuthentication
+	}
+	defer clear(shared)
+	keys, err := pakekey.Derive(shared, pakekey.Context{Purpose: pakekey.PurposeStreamV1, Room: components.RoomName, Curve: "p256", Initiator: x, Responder: y, Salt: salt})
+	if err != nil {
+		return nil, out, errAuthentication
+	}
+	defer clear(keys.EncryptionKey)
+	defer clear(keys.ConfirmationA)
+	defer clear(keys.ConfirmationB)
+	if !host {
+		if err = send(keys.ConfirmationA); err != nil {
+			return nil, out, err
+		}
+	}
+	confirmation, err := recv()
+	if err != nil {
+		return nil, out, err
+	}
+	expected := keys.ConfirmationB
+	if host {
+		expected = keys.ConfirmationA
+	}
+	if !pakekey.Confirm(expected, confirmation) {
+		return nil, out, errAuthentication
+	}
+	if host {
+		if err = send(keys.ConfirmationB); err != nil {
+			return nil, out, err
+		}
+	}
+	sendDirection, receiveDirection := "host-to-viewer", "viewer-to-host"
+	if !host {
+		sendDirection, receiveDirection = receiveDirection, sendDirection
+	}
+	for _, entry := range []struct {
+		label string
+		dst   **packetCipher
+	}{
+		{"control/" + sendDirection, &out.controlSend}, {"control/" + receiveDirection, &out.controlReceive},
+		{"udp/" + sendDirection, &out.udpSend}, {"udp/" + receiveDirection, &out.udpReceive},
+	} {
+		*entry.dst, err = newPacketCipher(keys.EncryptionKey, salt, entry.label)
+		if err != nil {
+			return nil, out, err
+		}
+	}
+	return c, out, nil
+}
