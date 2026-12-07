@@ -24,7 +24,10 @@ func TestLANDiscovery(t *testing.T) {
 	found, err := Discover(ctx, 3*time.Second)
 	cancel()
 	select {
-	case <-done:
+	case advErr := <-done:
+		if advErr != nil && advErr != context.Canceled {
+			t.Logf("Advertise returned: %v", advErr)
+		}
 	case <-time.After(time.Second):
 		t.Fatal("advertisement did not stop")
 	}

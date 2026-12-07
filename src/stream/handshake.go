@@ -22,6 +22,10 @@ type channelKeys struct{ controlSend, controlReceive, udpSend, udpReceive *packe
 // Handshake frames use a fixed binary schema; only PAKE values are variable.
 // Client is PAKE role A (receiver), host is role B (sender), as in croc.
 func handshake(ctx context.Context, conn net.Conn, invitation string, host bool) (*comm.Comm, channelKeys, error) {
+	return handshakeWithComm(ctx, comm.New(conn), invitation, host)
+}
+
+func handshakeWithComm(ctx context.Context, c *comm.Comm, invitation string, host bool) (*comm.Comm, channelKeys, error) {
 	var out channelKeys
 	components, err := codephrase.ParseStream(invitation)
 	if err != nil {
@@ -35,7 +39,7 @@ func handshake(ctx context.Context, conn net.Conn, invitation string, host bool)
 	if err != nil {
 		return nil, out, err
 	}
-	c := comm.New(conn)
+	conn := c.Connection()
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
 	deadline := time.Now().Add(10 * time.Second)
@@ -47,14 +51,20 @@ func handshake(ctx context.Context, conn net.Conn, invitation string, host bool)
 	}
 	send := func(b []byte) error { return c.Send(append([]byte(handshakeMarker), b...)) }
 	recv := func() ([]byte, error) {
-		b, e := c.ReceiveWithDeadlineLimit(deadline, 8192)
-		if e != nil {
-			return nil, e
+		for {
+			b, e := c.ReceiveWithDeadlineLimit(deadline, 8192)
+			if e != nil {
+				return nil, e
+			}
+			// Croc TCP relays may emit 1-byte keepalive frames while waiting for peer admission.
+			if bytes.Equal(b, []byte{1}) {
+				continue
+			}
+			if !bytes.HasPrefix(b, []byte(handshakeMarker)) {
+				return nil, errAuthentication
+			}
+			return b[len(handshakeMarker):], nil
 		}
-		if !bytes.HasPrefix(b, []byte(handshakeMarker)) {
-			return nil, errAuthentication
-		}
-		return b[len(handshakeMarker):], nil
 	}
 	var x, y, salt []byte
 	if host {

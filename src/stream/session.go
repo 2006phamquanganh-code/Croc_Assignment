@@ -7,12 +7,14 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/schollz/croc/v11/src/codephrase"
+	"github.com/schollz/croc/v11/src/comm"
 	"golang.org/x/time/rate"
 )
 
@@ -32,6 +34,8 @@ type Options struct {
 	// Confirm runs after authentication and before capture begins.
 	Confirm func(context.Context, Profile) error
 	Status  func(string)
+	// Relay configures optional single-relay TCP fallback and relay-only mode.
+	Relay RelayConfig
 }
 
 type Host struct {
@@ -103,7 +107,7 @@ func (h *Host) Serve(ctx context.Context, opts Options, publish Publisher) error
 		defer stopConn()
 		status(opts, "Authenticated")
 		ctrl := &controlChannel{c: c, sendCipher: keys.controlSend, receiveCipher: keys.controlReceive, disarmCancellation: stopConn}
-		return serveAuthenticated(ctx, conn, ctrl, keys, opts, publish)
+		return serveAuthenticated(ctx, conn, ctrl, keys, h.Code, h.Room, opts, publish)
 	}
 	return errors.New("too many authentication attempts; create a new invitation")
 }
@@ -112,7 +116,8 @@ func Join(ctx context.Context, address, code string, opts Options, play Player) 
 	if play == nil {
 		return errors.New("player is required")
 	}
-	if _, err := codephrase.ParseStream(code); err != nil {
+	components, err := codephrase.ParseStream(code)
+	if err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Hour)
@@ -130,7 +135,7 @@ func Join(ctx context.Context, address, code string, opts Options, play Player) 
 	}
 	status(opts, "Authenticated")
 	ctrl := &controlChannel{c: c, sendCipher: keys.controlSend, receiveCipher: keys.controlReceive, disarmCancellation: stop}
-	return joinAuthenticated(ctx, conn, ctrl, keys, opts, play)
+	return joinAuthenticated(ctx, conn, ctrl, keys, code, components.RoomName, opts, play)
 }
 
 func mediaSocket(conn net.Conn) (*net.UDPConn, error) {
@@ -149,7 +154,91 @@ func sendUDP(c *net.UDPConn, address *net.UDPAddr, packet []byte) error {
 	return err
 }
 
-func serveAuthenticated(ctx context.Context, conn net.Conn, ctrl *controlChannel, keys channelKeys, opts Options, publish Publisher) error {
+// activeMediaSink serializes packetCipher.seal and supports a one-way live
+// switch from Direct UDP to a single TCP relay without restarting capture.
+type activeMediaSink struct {
+	mu      sync.Mutex
+	cipher  *packetCipher
+	udp     *net.UDPConn
+	remote  *net.UDPAddr
+	tcpComm *comm.Comm
+	closed  bool
+}
+
+func (s *activeMediaSink) sendMedia(body []byte, limiter *rate.Limiter, ctx context.Context) error {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return errors.New("media sink closed")
+	}
+	packet, err := s.cipher.seal(kindMedia, body)
+	if err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	tcpConn := s.tcpComm
+	udpConn := s.udp
+	remote := s.remote
+	s.mu.Unlock()
+
+	if err = limiter.WaitN(ctx, len(packet)); err != nil {
+		return err
+	}
+	if tcpConn != nil {
+		if err = tcpConn.Connection().SetWriteDeadline(time.Now().Add(3 * time.Second)); err != nil {
+			return err
+		}
+		return tcpConn.Send(packet)
+	}
+	if udpConn == nil {
+		return errors.New("no active media transport")
+	}
+	return sendUDP(udpConn, remote, packet)
+}
+
+func (s *activeMediaSink) sendProbeReply(challenge []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.tcpComm != nil || s.udp == nil {
+		return nil
+	}
+	packet, err := s.cipher.seal(kindProbeReply, challenge)
+	if err != nil {
+		return err
+	}
+	return sendUDP(s.udp, s.remote, packet)
+}
+
+func (s *activeMediaSink) switchToTCP(c *comm.Comm) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		c.Close()
+		return
+	}
+	s.tcpComm = c
+	if s.udp != nil {
+		_ = s.udp.Close()
+		s.udp = nil
+	}
+}
+
+func (s *activeMediaSink) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closed = true
+	if s.udp != nil {
+		_ = s.udp.Close()
+		s.udp = nil
+	}
+	if s.tcpComm != nil {
+		s.tcpComm.Close()
+		s.tcpComm = nil
+	}
+	return nil
+}
+
+func serveAuthenticated(ctx context.Context, conn net.Conn, ctrl *controlChannel, keys channelKeys, code, room string, opts Options, publish Publisher) error {
 	udp, err := mediaSocket(conn)
 	if err != nil {
 		return err
@@ -239,22 +328,81 @@ func serveAuthenticated(ctx context.Context, conn net.Conn, ctrl *controlChannel
 			if err = ctrl.send(controlStart, nil); err != nil {
 				return err
 			}
-			status(opts, "Streaming: fixed 640x480/25fps; Ctrl+C stops")
-			return runActive(ctx, ctrl, udp, func(runCtx context.Context) error {
-				// 1.5 Mbit/s cap with a small burst; source encoder is capped below this.
-				limiter := rate.NewLimiter(187500, 4*maxDatagram)
+			status(opts, "Streaming via Direct UDP: fixed 640x480/25fps; Ctrl+C stops")
+			sink := &activeMediaSink{cipher: keys.udpSend, udp: udp, remote: remote}
+			defer sink.Close()
+
+			// Answer mid-session UDP retry probes while UDP is still active.
+			probeStop := make(chan struct{})
+			probeDone := make(chan struct{})
+			go func() {
+				defer close(probeDone)
+				pbuf := make([]byte, maxDatagram+1)
+				for {
+					select {
+					case <-probeStop:
+						return
+					default:
+					}
+					_ = udp.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+					n, from, e := udp.ReadFromUDP(pbuf)
+					if e != nil {
+						if ne, ok := e.(net.Error); ok && ne.Timeout() {
+							continue
+						}
+						return
+					}
+					if !sameAddress(from, remote) {
+						continue
+					}
+					kind, _, body, e := keys.udpReceive.open(pbuf[:n])
+					if e == nil && kind == kindProbe && len(body) == 64 {
+						_ = sink.sendProbeReply(body)
+					}
+				}
+			}()
+			defer func() { close(probeStop); _ = sink.Close(); <-probeDone }()
+
+			var switched atomic.Bool
+			onFallback := func(kind byte, _ []byte) error {
+				if kind != controlFallbackTCP {
+					return errors.New("unexpected fallback control message")
+				}
+				if switched.Swap(true) {
+					return nil
+				}
+				if !opts.Relay.canFallback() {
+					_ = ctrl.send(controlFallbackTCPAck, []byte{0})
+					return errors.New("peer requested TCP relay fallback, but relay is disabled")
+				}
+				addr, e := ResolveRelayAddress(code, opts.Relay)
+				if e != nil {
+					_ = ctrl.send(controlFallbackTCPAck, []byte{0})
+					return e
+				}
+				status(opts, fmt.Sprintf("UDP interrupted; switching to TCP relay (%s) until session ends...", addr))
+				// Acknowledge first so both peers dial the relay media room concurrently.
+				if e = ctrl.send(controlFallbackTCPAck, []byte{1}); e != nil {
+					return e
+				}
+				tcpMedia, e := dialRelayRoom(ctx, addr, opts.Relay.password(), mediaRelayRoom(room), 15*time.Second)
+				if e != nil {
+					return fmt.Errorf("TCP relay fallback failed: %w", e)
+				}
+				sink.switchToTCP(tcpMedia)
+				status(opts, fmt.Sprintf("Switched to TCP relay (%s); keeping TCP until session ends.", addr))
+				return nil
+			}
+
+			return runActive(ctx, ctrl, sink, onFallback, func(runCtx context.Context) error {
+				// 2.4 Mbit/s cap with a 32-datagram (~37 KB) burst so H.264 IDR
+				// keyframes never stall the FFmpeg stdout pipe.
+				limiter := rate.NewLimiter(300000, 32*maxDatagram)
 				return publish(runCtx, func(body []byte) error {
 					if !validTS(body) {
 						return errors.New("invalid MPEG-TS datagram from capture")
 					}
-					packet, e := keys.udpSend.seal(kindMedia, body)
-					if e != nil {
-						return e
-					}
-					if e = limiter.WaitN(runCtx, len(packet)); e != nil {
-						return e
-					}
-					return sendUDP(udp, remote, packet)
+					return sink.sendMedia(body, limiter, runCtx)
 				})
 			}, nil)
 		case <-ctx.Done():
@@ -266,7 +414,7 @@ func serveAuthenticated(ctx context.Context, conn net.Conn, ctrl *controlChannel
 	}
 }
 
-func joinAuthenticated(ctx context.Context, conn net.Conn, ctrl *controlChannel, keys channelKeys, opts Options, play Player) error {
+func joinAuthenticated(ctx context.Context, conn net.Conn, ctrl *controlChannel, keys channelKeys, code, room string, opts Options, play Player) error {
 	offer, err := ctrl.expect(controlOffer, 10*time.Second)
 	if err != nil {
 		return err
@@ -333,7 +481,7 @@ func joinAuthenticated(ctx context.Context, conn net.Conn, ctrl *controlChannel,
 		return errors.New("UDP path check failed; check the LAN firewall")
 	}
 	playerCtx, cancelPlayer := context.WithCancel(ctx)
-	packets := make(chan []byte, 32)
+	packets := make(chan []byte, 16)
 	playerReady := make(chan struct{})
 	playerDone := make(chan struct{})
 	var playerErr error
@@ -379,47 +527,137 @@ func joinAuthenticated(ctx context.Context, conn net.Conn, ctrl *controlChannel,
 		return errPacket
 	}
 	stopWatching()
-	status(opts, "Receiving stream; close the player or press Ctrl+C to stop")
+	status(opts, "Receiving stream via Direct UDP; close the player or press Ctrl+C to stop")
 	var received atomic.Uint64
-	err = runActive(ctx, ctrl, udp, func(runCtx context.Context) error {
-		reorder := newReorderBuffer(keys.udpReceive.high + 1)
+	fallbackAck := make(chan bool, 1)
+	var fallbackTCPMu sync.Mutex
+	var fallbackTCP *comm.Comm
+	closeMedia := closerFunc(func() error {
+		_ = udp.Close()
+		fallbackTCPMu.Lock()
+		c := fallbackTCP
+		fallbackTCP = nil
+		fallbackTCPMu.Unlock()
+		if c != nil {
+			c.Close()
+		}
+		return nil
+	})
+	onFallback := func(kind byte, body []byte) error {
+		if kind != controlFallbackTCPAck || len(body) != 1 {
+			return errPacket
+		}
+		select {
+		case fallbackAck <- body[0] == 1:
+		default:
+		}
+		return nil
+	}
+	err = runActive(ctx, ctrl, closeMedia, onFallback, func(runCtx context.Context) error {
+		reorder := newReorderBufferWithTimeout(keys.udpReceive.high+1, 30*time.Millisecond)
 		lastMedia := time.Now()
+		udpIdle := opts.Relay.udpIdle()
+		udpRetry := opts.Relay.udpRetry()
+		retrying := false
+		var retryStart, lastProbe time.Time
+		var retryChallenge, retryProbe []byte
+
 		forward := func(batch [][]byte) {
 			for _, b := range batch {
-				select {
-				case packets <- b:
-				default: /* bounded queue: discard instead of accumulating latency */
-				}
+				enqueueDropOldest(packets, b)
 			}
 		}
+		tryFallbackTCP := func() error {
+			if !opts.Relay.canFallback() {
+				return errors.New("UDP connection lost and no TCP relay fallback available")
+			}
+			addr, e := ResolveRelayAddress(code, opts.Relay)
+			if e != nil {
+				return fmt.Errorf("UDP connection lost; relay unavailable: %w", e)
+			}
+			status(opts, fmt.Sprintf("UDP recovery failed; switching to TCP relay (%s) and keeping TCP until session ends...", addr))
+			if e = ctrl.send(controlFallbackTCP, nil); e != nil {
+				return fmt.Errorf("UDP lost and TCP fallback signaling failed: %w", e)
+			}
+			select {
+			case ok := <-fallbackAck:
+				if !ok {
+					return errors.New("UDP lost and sender rejected TCP relay fallback")
+				}
+			case <-time.After(10 * time.Second):
+				return errors.New("UDP lost and TCP relay fallback timed out")
+			case <-runCtx.Done():
+				return runCtx.Err()
+			}
+			tcpMedia, e := dialRelayRoom(runCtx, addr, opts.Relay.password(), mediaRelayRoom(room), 15*time.Second)
+			if e != nil {
+				return fmt.Errorf("UDP lost and TCP relay connection failed: %w", e)
+			}
+			fallbackTCPMu.Lock()
+			fallbackTCP = tcpMedia
+			fallbackTCPMu.Unlock()
+			_ = udp.Close()
+			reorder.maxWait = 60 * time.Millisecond
+			status(opts, fmt.Sprintf("Connected via TCP relay (%s); continuing stream on TCP until session ends.", addr))
+			return receiveTCPMediaLoop(runCtx, tcpMedia, keys.udpReceive, reorder, packets, playerDone, &playerErr, &received)
+		}
+
 		for runCtx.Err() == nil {
-			forward(reorder.flush(time.Now()))
-			if time.Since(lastMedia) > 10*time.Second {
-				return errors.New("no media received for ten seconds")
+			now := time.Now()
+			forward(reorder.flush(now))
+			if now.Sub(lastMedia) >= udpIdle {
+				if !retrying {
+					retrying = true
+					retryStart = now
+					status(opts, "UDP interrupted; retrying UDP connection...")
+					retryChallenge = make([]byte, 64)
+					if _, e := rand.Read(retryChallenge); e == nil {
+						retryProbe, _ = keys.udpSend.seal(kindProbe, retryChallenge)
+					}
+					lastProbe = time.Time{}
+				}
+				if len(retryProbe) > 0 && (lastProbe.IsZero() || now.Sub(lastProbe) >= 250*time.Millisecond) {
+					_ = sendUDP(udp, remote, retryProbe)
+					lastProbe = now
+				}
+				if now.Sub(retryStart) >= udpRetry {
+					return tryFallbackTCP()
+				}
 			}
 			select {
 			case <-playerDone:
 				return playerErr
 			default:
 			}
-			_ = udp.SetReadDeadline(time.Now().Add(20 * time.Millisecond))
+			_ = udp.SetReadDeadline(time.Now().Add(10 * time.Millisecond))
 			n, from, e := udp.ReadFromUDP(buf)
 			if ne, ok := e.(net.Error); ok && ne.Timeout() {
 				forward(reorder.flush(time.Now()))
-				if time.Since(lastMedia) > 10*time.Second {
-					return errors.New("no media received for ten seconds")
-				}
 				continue
 			}
 			if e != nil {
-				return e
+				if runCtx.Err() != nil {
+					return runCtx.Err()
+				}
+				return tryFallbackTCP()
 			}
 			if !sameAddress(from, remote) {
 				continue
 			}
 			kind, seq, body, e := keys.udpReceive.open(buf[:n])
-			if e != nil || kind != kindMedia || !validTS(body) {
+			if e != nil {
 				continue
+			}
+			if kind == kindProbeReply && retrying && bytes.Equal(body, retryChallenge) {
+				status(opts, "UDP probe replied; waiting for media frames...")
+				continue
+			}
+			if kind != kindMedia || !validTS(body) {
+				continue
+			}
+			if retrying {
+				retrying = false
+				status(opts, "UDP connection restored.")
 			}
 			lastMedia = time.Now()
 			received.Add(1)
@@ -449,9 +687,13 @@ func validTS(body []byte) bool {
 
 var errPeerStopped = errors.New("peer stopped streaming")
 
+type closerFunc func() error
+
+func (f closerFunc) Close() error { return f() }
+
 // runActive owns shutdown. TCP reads, heartbeat writes, and media processing
 // run concurrently; all workers are joined before returning.
-func runActive(ctx context.Context, ctrl *controlChannel, udp *net.UDPConn, media func(context.Context) error, received *atomic.Uint64) error {
+func runActive(ctx context.Context, ctrl *controlChannel, mediaCloser io.Closer, onFallback func(kind byte, body []byte) error, media func(context.Context) error, received *atomic.Uint64) error {
 	if ctrl.disarmCancellation != nil {
 		ctrl.disarmCancellation()
 	}
@@ -487,6 +729,13 @@ func runActive(ctx context.Context, ctrl *controlChannel, udp *net.UDPConn, medi
 				if len(body) != 8 {
 					return errPacket
 				}
+			case controlFallbackTCP, controlFallbackTCPAck:
+				if onFallback == nil {
+					return errors.New("unexpected fallback control message")
+				}
+				if e = onFallback(kind, body); e != nil {
+					return e
+				}
 			default:
 				return errors.New("unexpected control message while streaming")
 			}
@@ -521,7 +770,9 @@ func runActive(ctx context.Context, ctrl *controlChannel, udp *net.UDPConn, medi
 	}
 	_ = ctrl.send(controlStop, nil)
 	cancel()
-	udp.Close()
+	if mediaCloser != nil {
+		_ = mediaCloser.Close()
+	}
 	ctrl.c.Close()
 	wg.Wait()
 	if errors.Is(err, errPeerStopped) {

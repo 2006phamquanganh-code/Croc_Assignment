@@ -2,16 +2,24 @@ package stream
 
 import "time"
 
-// reorderBuffer waits at most 60 ms for a gap. It never waits indefinitely
+// reorderBuffer waits at most maxWait for a gap. It never waits indefinitely
 // for loss and retains at most 128 authenticated packets (~144 KiB).
 type reorderBuffer struct {
 	next     uint64
 	pending  map[uint64][]byte
 	gapSince time.Time
+	maxWait  time.Duration
 }
 
 func newReorderBuffer(next uint64) *reorderBuffer {
-	return &reorderBuffer{next: next, pending: make(map[uint64][]byte)}
+	return newReorderBufferWithTimeout(next, 60*time.Millisecond)
+}
+
+func newReorderBufferWithTimeout(next uint64, maxWait time.Duration) *reorderBuffer {
+	if maxWait <= 0 {
+		maxWait = 60 * time.Millisecond
+	}
+	return &reorderBuffer{next: next, pending: make(map[uint64][]byte), maxWait: maxWait}
 }
 
 func (r *reorderBuffer) push(seq uint64, body []byte, now time.Time) [][]byte {
@@ -41,7 +49,7 @@ func (r *reorderBuffer) flush(now time.Time) [][]byte {
 			r.gapSince = now
 			break
 		}
-		if now.Sub(r.gapSince) < 60*time.Millisecond {
+		if now.Sub(r.gapSince) < r.maxWait {
 			break
 		}
 		lowest := uint64(maxPackets + 1)

@@ -7,7 +7,10 @@ import (
 	"github.com/schollz/croc/v11/src/stream"
 )
 
-type Viewer struct{ FFplay string }
+type Viewer struct {
+	FFplay string
+	Title  string
+}
 
 func (v Viewer) Play(ctx context.Context, profile stream.Profile, packets <-chan []byte, ready func()) error {
 	path := v.FFplay
@@ -18,7 +21,24 @@ func (v Viewer) Play(ctx context.Context, profile stream.Profile, packets <-chan
 			return err
 		}
 	}
-	args := []string{"-hide_banner", "-loglevel", "warning", "-nostats", "-window_title", "Croc LAN stream", "-autoexit", "-framedrop", "-noinfbuf", "-probesize", "32768", "-analyzeduration", "500000", "-f", "mpegts", "-i", "pipe:0"}
+	title := v.Title
+	if title == "" {
+		title = "Croc stream"
+	}
+	args := []string{
+		"-hide_banner", "-loglevel", "warning", "-nostats",
+		"-window_title", title,
+		"-autoexit",
+		"-fflags", "nobuffer+discardcorrupt",
+		"-flags", "low_delay",
+		"-framedrop", "-noinfbuf",
+		"-probesize", "65536",
+		"-analyzeduration", "300000",
+		"-f", "mpegts", "-i", "pipe:0",
+	}
+	if !profile.Audio {
+		args = append(args[:len(args)-4], append([]string{"-sync", "ext"}, args[len(args)-4:]...)...)
+	}
 	if !profile.Video {
 		args = append(args, "-showmode", "waves")
 	}

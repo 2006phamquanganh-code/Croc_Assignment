@@ -16,7 +16,12 @@ func TestStreamOptions(t *testing.T) {
 		{[]string{"croc", "stream", "--connect", "127.0.0.1:1234"}, false},
 		{[]string{"croc", "stream", "--join", "--camera", "/dev/video0"}, false},
 		{[]string{"croc", "stream", "--audio-only", "--camera", "/dev/video0"}, false},
-		{[]string{"croc", "--relay", "localhost:9009", "stream"}, false},
+		{[]string{"croc", "--relay", "localhost:9009", "stream"}, true},
+		{[]string{"croc", "--relay", "localhost:9009", "stream", "--no-local", "--join"}, true},
+		{[]string{"croc", "--local", "stream"}, true},
+		{[]string{"croc", "--local", "--relay", "localhost:9009", "stream"}, false},
+		{[]string{"croc", "--local", "stream", "--no-local"}, false},
+		{[]string{"croc", "stream", "--no-local", "--join", "--connect", "127.0.0.1:1234"}, false},
 		{[]string{"croc", "stream", "secret-code"}, false},
 	} {
 		app := newApp()

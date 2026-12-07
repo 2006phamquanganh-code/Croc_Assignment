@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"runtime"
 	"strconv"
 
 	"github.com/schollz/croc/v11/src/stream"
@@ -24,30 +25,50 @@ func (c Capture) arguments() ([]string, error) {
 	}
 	a := []string{"-hide_banner", "-loglevel", "warning", "-nostdin"}
 	inputs := 0
-	if c.Profile.Video {
-		if c.TestSource {
-			a = append(a, "-re", "-f", "lavfi", "-i", "testsrc2=size=640x480:rate=25")
-		} else {
-			if c.Camera == "" {
-				return nil, errors.New("no camera selected")
-			}
-			a = append(a, "-thread_queue_size", "8", "-f", "v4l2", "-i", c.Camera)
+	if runtime.GOOS == "windows" && c.Profile.Video && c.Profile.Audio && !c.TestSource {
+		if c.Camera == "" {
+			return nil, errors.New("no camera selected")
 		}
-		inputs++
-	}
-	if c.Profile.Audio {
-		if c.TestSource {
-			a = append(a, "-re", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000")
-		} else {
-			if c.Microphone == "" {
-				return nil, errors.New("no microphone selected")
-			}
-			a = append(a, "-thread_queue_size", "8", "-f", "pulse", "-i", c.Microphone)
+		if c.Microphone == "" {
+			return nil, errors.New("no microphone selected")
 		}
+		// Combined DirectShow input shares one capture clock for A/V sync on Windows.
+		a = append(a, "-fflags", "nobuffer", "-f", "dshow", "-rtbufsize", "32M", "-i", "video="+c.Camera+":audio="+c.Microphone)
 		inputs++
+	} else {
+		if c.Profile.Video {
+			if c.TestSource {
+				a = append(a, "-re", "-f", "lavfi", "-i", "testsrc2=size=640x480:rate=25")
+			} else {
+				if c.Camera == "" {
+					return nil, errors.New("no camera selected")
+				}
+				if runtime.GOOS == "windows" {
+					a = append(a, "-fflags", "nobuffer", "-f", "dshow", "-rtbufsize", "32M", "-i", "video="+c.Camera)
+				} else {
+					a = append(a, "-fflags", "nobuffer", "-thread_queue_size", "32", "-f", "v4l2", "-i", c.Camera)
+				}
+			}
+			inputs++
+		}
+		if c.Profile.Audio {
+			if c.TestSource {
+				a = append(a, "-re", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000")
+			} else {
+				if c.Microphone == "" {
+					return nil, errors.New("no microphone selected")
+				}
+				if runtime.GOOS == "windows" {
+					a = append(a, "-fflags", "nobuffer", "-f", "dshow", "-rtbufsize", "16M", "-i", "audio="+c.Microphone)
+				} else {
+					a = append(a, "-fflags", "nobuffer", "-thread_queue_size", "32", "-f", "pulse", "-i", c.Microphone)
+				}
+			}
+			inputs++
+		}
 	}
 	if c.Profile.Video {
-		a = append(a, "-map", "0:v:0", "-vf", "scale=640:480:force_original_aspect_ratio=decrease,pad=640:480:(ow-iw)/2:(oh-ih)/2,fps=25", "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-pix_fmt", "yuv420p", "-threads", "2", "-b:v", "1000k", "-maxrate", "1000k", "-bufsize", "200k", "-g", "25", "-keyint_min", "25", "-sc_threshold", "0", "-bf", "0")
+		a = append(a, "-map", "0:v:0", "-vf", "scale=640:480:force_original_aspect_ratio=decrease,pad=640:480:(ow-iw)/2:(oh-ih)/2,fps=25", "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-x264-params", "sliced-threads=1:rc-lookahead=0:sync-lookahead=0", "-pix_fmt", "yuv420p", "-threads", "2", "-b:v", "1000k", "-maxrate", "1000k", "-bufsize", "400k", "-g", "25", "-keyint_min", "25", "-sc_threshold", "0", "-bf", "0")
 	}
 	if c.Profile.Audio {
 		a = append(a, "-map", strconv.Itoa(inputs-1)+":a:0", "-c:a", "aac", "-b:a", "64k", "-ar", "48000", "-ac", "1", "-af", "aresample=async=1")

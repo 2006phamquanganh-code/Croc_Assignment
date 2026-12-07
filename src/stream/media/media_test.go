@@ -38,7 +38,7 @@ func TestCaptureArgumentsDoNotOpenDisabledDevices(t *testing.T) {
 	}
 	found := false
 	for _, arg := range a {
-		if arg == name {
+		if arg == name || arg == "video="+name {
 			found = true
 		}
 	}

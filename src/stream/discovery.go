@@ -26,7 +26,21 @@ func discoveryInterfaces() []net.Interface {
 	all, _ := net.Interfaces()
 	var result []net.Interface
 	for _, i := range all {
-		if i.Flags&net.FlagUp != 0 && i.Flags&net.FlagMulticast != 0 {
+		if i.Flags&net.FlagUp == 0 || i.Flags&net.FlagMulticast == 0 {
+			continue
+		}
+		addrs, err := i.Addrs()
+		if err != nil {
+			continue
+		}
+		hasIPv4 := false
+		for _, addr := range addrs {
+			if ipNet, ok := addr.(*net.IPNet); ok && ipNet.IP.To4() != nil {
+				hasIPv4 = true
+				break
+			}
+		}
+		if hasIPv4 {
 			result = append(result, i)
 		}
 	}
@@ -106,9 +120,13 @@ func Discover(ctx context.Context, duration time.Duration) ([]Candidate, error) 
 		return nil, err
 	}
 	group := &net.UDPAddr{IP: net.ParseIP(discoveryGroup), Port: DiscoveryPort}
+	loopback := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: DiscoveryPort}
 	found := map[string]Candidate{}
 	buf := make([]byte, discoverySize+1)
 	for ctx.Err() == nil {
+		// Probe loopback directly so same-machine testing works even when
+		// Windows multicast loopback or virtual adapters filter 239.255.77.77.
+		_, _ = conn.WriteToUDP(query, loopback)
 		for _, i := range discoveryInterfaces() {
 			if pc.SetMulticastInterface(&i) == nil {
 				_, _ = conn.WriteToUDP(query, group)

@@ -1,4 +1,4 @@
-//go:build !linux
+//go:build !linux && !windows
 
 package media
 
@@ -10,8 +10,8 @@ import (
 type Device struct{ ID, Name string }
 
 func Cameras() ([]Device, error) {
-	return nil, errors.New("streaming v1 camera capture supports Linux only")
+	return nil, errors.New("streaming camera capture supports Linux and Windows")
 }
 func Microphones(context.Context) ([]Device, error) {
-	return nil, errors.New("streaming v1 microphone capture supports Linux only")
+	return nil, errors.New("streaming microphone capture supports Linux and Windows")
 }
