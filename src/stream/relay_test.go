@@ -66,9 +66,10 @@ func TestSingleTCPRelayStream(t *testing.T) {
 	defer cancel()
 
 	relayCfg := RelayConfig{
-		Address:      relayAddr,
-		Password:     relayPass,
-		DisableLocal: true,
+		Address:          relayAddr,
+		Password:         relayPass,
+		DisableLocal:     true,
+		UDPStartupWindow: 300 * time.Millisecond,
 	}
 
 	hostDone := make(chan error, 1)
@@ -229,5 +230,144 @@ func TestUDPToTCPRelayLiveFallback(t *testing.T) {
 	}
 	if receivedBefore < 5 || receivedAfter < 5 {
 		t.Fatalf("expected packets before (%d) and after (%d) fallback", receivedBefore, receivedAfter)
+	}
+}
+
+func startTestUDPAndTCPRelay(t *testing.T) (addr, pass string, stopUDP func()) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	portNum := ln.Addr().(*net.TCPAddr).Port
+	port := fmt.Sprintf("%d", portNum)
+	ln.Close()
+
+	pass = "test-udp-tcp-relay-pass"
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- tcp.Run("info", "127.0.0.1", port, pass)
+	}()
+
+	udpCtx, cancelUDP := context.WithCancel(context.Background())
+	go func() {
+		_ = tcp.RunUDPRelay(udpCtx, "127.0.0.1", port)
+	}()
+
+	addr = net.JoinHostPort("127.0.0.1", port)
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		c, e := net.DialTimeout("tcp", addr, 100*time.Millisecond)
+		if e == nil {
+			c.Close()
+			return addr, pass, cancelUDP
+		}
+		select {
+		case e := <-errCh:
+			cancelUDP()
+			t.Fatalf("test relay exited early: %v", e)
+		default:
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	cancelUDP()
+	t.Fatalf("test relay did not start on %s", addr)
+	return "", "", func() {}
+}
+
+func TestUDPRelayStreamAndLiveFallbackToTCP(t *testing.T) {
+	relayAddr, relayPass, stopUDP := startTestUDPAndTCPRelay(t)
+	defer stopUDP()
+
+	code, err := codephrase.GenerateStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	relayCfg := RelayConfig{
+		Address:          relayAddr,
+		Password:         relayPass,
+		DisableLocal:     true,
+		UDPStartupWindow: 2 * time.Second,
+		UDPIdleTimeout:   300 * time.Millisecond,
+		UDPRetryWindow:   350 * time.Millisecond,
+	}
+
+	var mu sync.Mutex
+	var statuses []string
+	recordStatus := func(s string) {
+		mu.Lock()
+		statuses = append(statuses, s)
+		mu.Unlock()
+	}
+
+	hostDone := make(chan error, 1)
+	go func() {
+		hostDone <- ServeRelay(ctx, code, Options{
+			Profile: Profile{Video: true},
+			Relay:   relayCfg,
+			Status:  recordStatus,
+		}, func(pctx context.Context, emit func([]byte) error) error {
+			for i := 0; pctx.Err() == nil; i++ {
+				if e := emit(sampleTSPacket(byte(i % 250))); e != nil {
+					return e
+				}
+				time.Sleep(15 * time.Millisecond)
+			}
+			return pctx.Err()
+		})
+	}()
+
+	var udpKilled atomic.Bool
+	var receivedUDP, receivedTCP int
+	joinErr := JoinRelay(ctx, code, Options{
+		Relay:  relayCfg,
+		Status: recordStatus,
+	}, func(pctx context.Context, _ Profile, packets <-chan []byte, ready func()) error {
+		ready()
+		for {
+			select {
+			case <-packets:
+				if !udpKilled.Load() {
+					receivedUDP++
+					if receivedUDP >= 5 {
+						// Stop UDP relay mid-session to prove live UDP -> TCP relay fallback.
+						udpKilled.Store(true)
+						stopUDP()
+					}
+				} else {
+					receivedTCP++
+					if receivedTCP >= 5 {
+						return nil
+					}
+				}
+			case <-pctx.Done():
+				return pctx.Err()
+			}
+		}
+	})
+	cancel()
+	if joinErr != nil {
+		t.Fatalf("JoinRelay UDP->TCP fallback failed: %v", joinErr)
+	}
+	<-hostDone
+
+	mu.Lock()
+	allStatus := strings.Join(statuses, "\n")
+	mu.Unlock()
+	if !strings.Contains(allStatus, "via UDP relay") {
+		t.Fatalf("expected initial UDP relay streaming, got:\n%s", allStatus)
+	}
+	if !strings.Contains(allStatus, "UDP relay interrupted; retrying UDP") {
+		t.Fatalf("expected UDP retry notification, got:\n%s", allStatus)
+	}
+	if !strings.Contains(allStatus, "Connected via TCP relay") {
+		t.Fatalf("expected live fallback to TCP relay, got:\n%s", allStatus)
+	}
+	if receivedUDP < 5 || receivedTCP < 5 {
+		t.Fatalf("expected packets over UDP (%d) and after TCP fallback (%d)", receivedUDP, receivedTCP)
 	}
 }

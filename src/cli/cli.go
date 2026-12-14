@@ -1301,6 +1301,14 @@ func relay(c *cli.Context) (err error) {
 			}
 		}(port)
 	}
+	udpCtx, cancelUDP := context.WithCancel(c.Context)
+	defer cancelUDP()
+	go func(portStr string) {
+		if udpErr := tcp.RunUDPRelay(udpCtx, host, portStr); udpErr != nil && udpCtx.Err() == nil {
+			log.Warnf("UDP stream relay disabled on %s:%s: %v", host, portStr, udpErr)
+		}
+	}(ports[0])
+
 	return tcp.RunWithOptionsAsync(
 		host,
 		ports[0],

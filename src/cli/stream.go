@@ -171,7 +171,7 @@ func streamHost(c *cli.Context) error {
 		} else {
 			fmt.Fprintf(os.Stdout, "Viewer: croc stream --no-local --join\n")
 		}
-		fmt.Fprintf(os.Stdout, "Mode: Single TCP relay (%s)\nFixed quality: H.264 640x480/25fps, 1 Mbit/s; audio enabled: %t\n", relayAddr, profile.Audio)
+		fmt.Fprintf(os.Stdout, "Mode: Relay (%s — prefers UDP relay, falls back to TCP relay)\nFixed quality: H.264 640x480/25fps, 1 Mbit/s; audio enabled: %t\n", relayAddr, profile.Audio)
 		opts := stream.Options{
 			Profile: profile,
 			Relay:   relayCfg,
@@ -358,7 +358,7 @@ func streamJoin(c *cli.Context) error {
 		},
 	}
 	if useRelay {
-		return stream.JoinRelay(c.Context, code, opts, (media.Viewer{FFplay: path, Title: "Croc stream [TCP Relay]"}).Play)
+		return stream.JoinRelay(c.Context, code, opts, (media.Viewer{FFplay: path, Title: "Croc stream [Relay UDP/TCP]"}).Play)
 	}
 	err = stream.Join(c.Context, address, code, opts, (media.Viewer{FFplay: path, Title: "Croc stream [Direct UDP]"}).Play)
 	if err != nil && !relayCfg.OnlyLocal && c.Context.Err() == nil && strings.Contains(err.Error(), "UDP path check failed") {
