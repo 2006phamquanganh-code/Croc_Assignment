@@ -15,7 +15,6 @@ import (
 	"github.com/schollz/croc/v11/src/codephrase"
 	"github.com/schollz/croc/v11/src/comm"
 	"github.com/schollz/croc/v11/src/models"
-	"github.com/schollz/croc/v11/src/publicrelay"
 	"github.com/schollz/croc/v11/src/tcp"
 	"golang.org/x/time/rate"
 )
@@ -64,21 +63,16 @@ func (r RelayConfig) canFallback() bool {
 	if r.OnlyLocal {
 		return false
 	}
-	return r.Address != "" || r.EnableFallback
+	return r.Address != ""
 }
 
-// ResolveRelayAddress returns the explicit relay address or deterministically
-// selects a public Croc relay from the stream invitation.
-func ResolveRelayAddress(code string, cfg RelayConfig) (string, error) {
-	if cfg.Address != "" {
-		return cfg.Address, nil
+// ResolveRelayAddress returns the explicit custom relay address.
+// Public Croc relays are never used for live media streaming.
+func ResolveRelayAddress(_ string, cfg RelayConfig) (string, error) {
+	if cfg.Address == "" {
+		return "", errors.New("stream relay requires --relay <host:port> (public relays are not used for streaming)")
 	}
-	relays := publicrelay.Relays()
-	idx, err := codephrase.RelayIndex(code, len(relays))
-	if err != nil {
-		return "", err
-	}
-	return relays[idx], nil
+	return cfg.Address, nil
 }
 
 func mediaRelayRoom(room string) string {

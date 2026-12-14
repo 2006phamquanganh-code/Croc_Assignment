@@ -33,7 +33,8 @@ func (c Capture) arguments() ([]string, error) {
 			return nil, errors.New("no microphone selected")
 		}
 		// Combined DirectShow input shares one capture clock for A/V sync on Windows.
-		a = append(a, "-fflags", "nobuffer", "-f", "dshow", "-rtbufsize", "32M", "-i", "video="+c.Camera+":audio="+c.Microphone)
+		// -audio_buffer_size 40 reduces Windows DirectShow's default 500ms audio capture delay.
+		a = append(a, "-fflags", "nobuffer", "-f", "dshow", "-rtbufsize", "32M", "-audio_buffer_size", "40", "-i", "video="+c.Camera+":audio="+c.Microphone)
 		inputs++
 	} else {
 		if c.Profile.Video {
@@ -59,7 +60,7 @@ func (c Capture) arguments() ([]string, error) {
 					return nil, errors.New("no microphone selected")
 				}
 				if runtime.GOOS == "windows" {
-					a = append(a, "-fflags", "nobuffer", "-f", "dshow", "-rtbufsize", "16M", "-i", "audio="+c.Microphone)
+					a = append(a, "-fflags", "nobuffer", "-f", "dshow", "-rtbufsize", "16M", "-audio_buffer_size", "40", "-i", "audio="+c.Microphone)
 				} else {
 					a = append(a, "-fflags", "nobuffer", "-thread_queue_size", "32", "-f", "pulse", "-i", c.Microphone)
 				}
@@ -68,12 +69,12 @@ func (c Capture) arguments() ([]string, error) {
 		}
 	}
 	if c.Profile.Video {
-		a = append(a, "-map", "0:v:0", "-vf", "scale=640:480:force_original_aspect_ratio=decrease,pad=640:480:(ow-iw)/2:(oh-ih)/2,fps=25", "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-x264-params", "sliced-threads=1:rc-lookahead=0:sync-lookahead=0", "-pix_fmt", "yuv420p", "-threads", "2", "-b:v", "1000k", "-maxrate", "1000k", "-bufsize", "400k", "-g", "25", "-keyint_min", "25", "-sc_threshold", "0", "-bf", "0")
+		a = append(a, "-map", "0:v:0", "-vf", "scale=640:480:force_original_aspect_ratio=decrease,pad=640:480:(ow-iw)/2:(oh-ih)/2,fps=25", "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-x264-params", "sliced-threads=1:rc-lookahead=0:sync-lookahead=0", "-pix_fmt", "yuv420p", "-threads", "0", "-b:v", "700k", "-maxrate", "700k", "-bufsize", "280k", "-g", "15", "-keyint_min", "15", "-sc_threshold", "0", "-bf", "0")
 	}
 	if c.Profile.Audio {
 		a = append(a, "-map", strconv.Itoa(inputs-1)+":a:0", "-c:a", "aac", "-b:a", "64k", "-ar", "48000", "-ac", "1", "-af", "aresample=async=1")
 	}
-	a = append(a, "-f", "mpegts", "-mpegts_flags", "+resend_headers", "-muxdelay", "0", "-muxpreload", "0", "-flush_packets", "1", "pipe:1")
+	a = append(a, "-max_delay", "0", "-max_interleave_delta", "50000", "-f", "mpegts", "-mpegts_flags", "+resend_headers", "-muxdelay", "0", "-muxpreload", "0", "-flush_packets", "1", "pipe:1")
 	return a, nil
 }
 

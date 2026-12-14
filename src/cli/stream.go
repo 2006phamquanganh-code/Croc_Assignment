@@ -64,6 +64,9 @@ func validateStreamOptions(c *cli.Context) error {
 	if c.Bool("local") && c.IsSet("relay") {
 		return errors.New("--local cannot be combined with --relay")
 	}
+	if c.Bool("no-local") && !c.IsSet("relay") {
+		return errors.New("--no-local requires --relay <host:port> (public relays are not used for streaming)")
+	}
 	if c.Bool("no-local") && c.IsSet("connect") {
 		return errors.New("--no-local cannot be combined with --connect")
 	}
@@ -95,16 +98,17 @@ func streamSession(c *cli.Context) error {
 }
 
 func streamRelayConfig(c *cli.Context) stream.RelayConfig {
-	cfg := stream.RelayConfig{
-		Password:       determinePass(c),
-		OnlyLocal:      c.Bool("local"),
-		DisableLocal:   c.Bool("no-local"),
-		EnableFallback: !c.Bool("local"),
-	}
+	addr := ""
 	if c.IsSet("relay") {
-		cfg.Address = strings.TrimSpace(c.String("relay"))
+		addr = strings.TrimSpace(c.String("relay"))
 	}
-	return cfg
+	return stream.RelayConfig{
+		Address:        addr,
+		Password:       determinePass(c),
+		OnlyLocal:      c.Bool("local") || addr == "",
+		DisableLocal:   c.Bool("no-local"),
+		EnableFallback: !c.Bool("local") && addr != "",
+	}
 }
 
 func streamHost(c *cli.Context) error {
@@ -306,10 +310,10 @@ func streamJoin(c *cli.Context) error {
 			return c.Context.Err()
 		}
 		if len(found) == 0 {
-			if relayCfg.OnlyLocal {
-				return errors.New("no LAN stream found; check the sender/firewall or use --connect IPv4:port")
+			if relayCfg.Address == "" || relayCfg.OnlyLocal {
+				return errors.New("no LAN stream found; check the sender/firewall, use --connect IPv4:port, or pass --relay <host:9009>")
 			}
-			fmt.Fprintln(os.Stdout, "No LAN stream found; falling back to single TCP relay.")
+			fmt.Fprintf(os.Stdout, "No LAN stream found; connecting via relay %s (prefers UDP relay).\n", relayCfg.Address)
 			useRelay = true
 		} else {
 			for i, candidate := range found {

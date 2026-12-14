@@ -99,8 +99,51 @@ func Advertise(ctx context.Context, address, room string) error {
 	}
 }
 
+func subnetBroadcastAddrs(port int) []*net.UDPAddr {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []*net.UDPAddr
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			ipNet, ok := a.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			ip4 := ipNet.IP.To4()
+			if ip4 == nil || len(ipNet.Mask) != 4 {
+				continue
+			}
+			bcast := net.IPv4(
+				ip4[0]|^ipNet.Mask[0],
+				ip4[1]|^ipNet.Mask[1],
+				ip4[2]|^ipNet.Mask[2],
+				ip4[3]|^ipNet.Mask[3],
+			)
+			key := bcast.String()
+			if !seen[key] {
+				seen[key] = true
+				out = append(out, &net.UDPAddr{IP: bcast, Port: port})
+			}
+		}
+	}
+	if !seen["255.255.255.255"] {
+		out = append(out, &net.UDPAddr{IP: net.IPv4bcast, Port: port})
+	}
+	return out
+}
+
 // Discover performs a finite search, sending on every multicast-capable IPv4
-// interface. Responses are matched to a random query; they remain untrusted.
+// interface, subnet broadcast, and loopback. Responses remain untrusted until PAKE.
 func Discover(ctx context.Context, duration time.Duration) ([]Candidate, error) {
 	ctx, cancel := context.WithTimeout(ctx, duration)
 	defer cancel()
@@ -121,18 +164,22 @@ func Discover(ctx context.Context, duration time.Duration) ([]Candidate, error) 
 	}
 	group := &net.UDPAddr{IP: net.ParseIP(discoveryGroup), Port: DiscoveryPort}
 	loopback := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: DiscoveryPort}
+	broadcasts := subnetBroadcastAddrs(DiscoveryPort)
 	found := map[string]Candidate{}
 	buf := make([]byte, discoverySize+1)
 	for ctx.Err() == nil {
-		// Probe loopback directly so same-machine testing works even when
-		// Windows multicast loopback or virtual adapters filter 239.255.77.77.
+		// Probe loopback and IPv4 subnet broadcasts in addition to multicast so
+		// Windows laptops on Wi-Fi discover each other even if multicast is filtered.
 		_, _ = conn.WriteToUDP(query, loopback)
+		for _, bcast := range broadcasts {
+			_, _ = conn.WriteToUDP(query, bcast)
+		}
 		for _, i := range discoveryInterfaces() {
 			if pc.SetMulticastInterface(&i) == nil {
 				_, _ = conn.WriteToUDP(query, group)
 			}
 		}
-		until := time.Now().Add(500 * time.Millisecond)
+		until := time.Now().Add(400 * time.Millisecond)
 		_ = conn.SetReadDeadline(until)
 		for {
 			n, from, e := conn.ReadFromUDP(buf)
@@ -156,6 +203,9 @@ func Discover(ctx context.Context, duration time.Duration) ([]Candidate, error) 
 			if len(found) < 64 {
 				found[candidate.Address+candidate.Room] = candidate
 			}
+		}
+		if len(found) > 0 {
+			break
 		}
 	}
 	result := make([]Candidate, 0, len(found))
