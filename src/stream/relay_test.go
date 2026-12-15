@@ -55,6 +55,20 @@ func sampleTSPacket(marker byte) []byte {
 	return b
 }
 
+func TestResolveRelayRequiresExplicitAddress(t *testing.T) {
+	code, err := codephrase.GenerateStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveRelayAddress(code, RelayConfig{EnableFallback: true}); err == nil {
+		t.Fatal("stream selected a public relay without an explicit address")
+	}
+	const address = "127.0.0.1:9009"
+	if got, err := ResolveRelayAddress(code, RelayConfig{Address: address}); err != nil || got != address {
+		t.Fatal("explicit relay was not retained", got, err)
+	}
+}
+
 func TestSingleTCPRelayStream(t *testing.T) {
 	relayAddr, relayPass := startTestRelay(t)
 	code, err := codephrase.GenerateStream()

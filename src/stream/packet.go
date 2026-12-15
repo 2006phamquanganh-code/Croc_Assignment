@@ -1,6 +1,6 @@
-// Package stream implements croc's version-one, one-way LAN media protocol.
-// The authenticated TCP control connection and UDP media socket are direct;
-// this protocol does not require a relay or modify file/chat/SSH transports.
+// Package stream implements mquan's authenticated media transports, in-stream
+// chat and paired streams for duplex calls. LAN uses direct TCP control and
+// UDP media; explicit self-hosted relays support UDP media with TCP fallback.
 package stream
 
 import (

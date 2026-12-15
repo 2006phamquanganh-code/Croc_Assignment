@@ -44,6 +44,14 @@ package stream
 // Receipts acknowledge application acceptance, not human reading. No retries;
 // outstanding messages become uncertain on timeout/close. Peer text is sanitized
 // by the terminal chat editor. Old builds require --no-chat at both endpoints.
+// Duplex call adds RETURN_STREAM=13, accepted once only by the primary creator
+// after authentication. B sends a fresh internal invitation and uint16 port
+// inside the encrypted primary control channel; users share only the primary
+// invitation. A joins B's return stream using the original stream PAKE protocol
+// with fresh salt/keys/counters. On LAN the return IP is restricted to the
+// authenticated primary TCP peer. On relay both use the explicit primary
+// relay and password. Closing either stream ends the whole call. No peer can
+// supply executable arguments, arbitrary hosts or media URLs in this offer.
 // Flags are 0/1 and at least one track must be present. H.264 may now be
 // 480p, 720p or 1080p, with AAC 48kHz mono 64 kbit/s in MPEG-TS. Track flags
 // remain fixed; quality changes restart capture while TS time keeps advancing.
@@ -69,3 +77,9 @@ package stream
 // pipes. Only encrypted media is sent to network sockets. Existing mquan UDP
 // relay/TCP fallback is retained. No WebRTC, automatic quality adaptation or
 // reconnection is added. This extension has no independent security audit.
+//
+// Relay policy after mquan eb627c57: without an explicit relay, LAN only.
+// No automatic public relay selection. The server in tcp/udp_relay.go pairs
+// UDP endpoints by the 16-byte session ID and forwards opaque datagrams;
+// endpoint AEAD validates the actual media. Control/chat and fallback media
+// retain TCP relay framing. UDP failure falls back only to that same relay.

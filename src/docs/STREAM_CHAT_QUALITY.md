@@ -1,6 +1,9 @@
 # Stream mquan: chat đồng thời video và chọn chất lượng
 
 Cập nhật 15/12/2026, nhánh `quang_anh`, nền commit `78ba1039` của `mquan`.
+Đã merge tiếp `eb627c57`: mặc định LAN, chỉ dùng relay khi chỉ định địa chỉ.
+Tài liệu này mô tả lệnh `stream` một chiều. Gọi **hai chiều** dùng lệnh `call`,
+xem [demo LAN và relay riêng](CROC_CALL_DEMO.md).
 Bản thử nghiệm gọi hai chiều trước được lưu ở nhánh
 `backup/quang_anh-native-call-20261215`; không nằm trong bản này.
 
@@ -108,10 +111,12 @@ LAN không Internet: A dùng `--local stream --listen 0.0.0.0:10011`; B dùng
 trên cổng thương lượng; không tắt toàn bộ firewall. Có thể bỏ IP và dùng discovery
 LAN theo cơ chế mquan nếu multicast không bị chặn.
 
-Khác LAN: A chạy `croc-demo.exe stream --no-local --mic --quality 480p`, B chạy
-`croc-demo.exe stream --no-local --join`. Gửi/nhập mã như cũ. Cả hai cần Internet
-và truy cập được relay. Relay ưu tiên UDP rồi chuyển TCP nếu cần. Không cần
-ngrok/cloudflared; không bảo đảm mọi firewall hay Full HD qua relay công cộng.
+Khác LAN: chạy relay từ bản code này trên máy chủ hai đầu truy cập được. A dùng
+`croc-demo.exe --relay HOST:9009 stream --no-local --mic --quality 480p`, B dùng
+`croc-demo.exe --relay HOST:9009 stream --no-local --join`; cả hai thêm cùng
+`--pass` nếu relay dùng mật khẩu riêng. Gửi/nhập mã như cũ. Relay ưu tiên UDP
+rồi chuyển TCP nếu cần; không tự chọn relay công cộng. Xem hướng dẫn relay riêng
+trong tài liệu demo gọi hai chiều. Không cần ngrok/cloudflared.
 
 Linux dùng `./croc` thay `croc-demo.exe`, V4L2 cho camera và PulseAudio/PipeWire
 cho micro như mquan. Mã được cross-build; chưa thử thiết bị thật trên Linux.

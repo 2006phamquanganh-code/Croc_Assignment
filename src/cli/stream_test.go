@@ -25,6 +25,8 @@ func TestStreamOptions(t *testing.T) {
 		{[]string{"croc", "--local", "stream"}, true},
 		{[]string{"croc", "--local", "--relay", "localhost:9009", "stream"}, false},
 		{[]string{"croc", "--local", "stream", "--no-local"}, false},
+		{[]string{"croc", "stream", "--no-local"}, false},
+		{[]string{"croc", "--relay", "", "stream", "--no-local"}, false},
 		{[]string{"croc", "stream", "--no-local", "--join", "--connect", "127.0.0.1:1234"}, false},
 		{[]string{"croc", "stream", "secret-code"}, false},
 	} {

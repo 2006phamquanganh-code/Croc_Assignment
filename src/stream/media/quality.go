@@ -45,7 +45,7 @@ type videoSettings struct {
 func settings(q Quality) (videoSettings, error) {
 	switch q {
 	case "":
-		return videoSettings{640, 480, 25, "ultrafast", "1000k", "1000k", "400k", ""}, nil // Existing stream v1 stays unchanged.
+		return videoSettings{640, 480, 25, "ultrafast", "700k", "700k", "280k", ""}, nil // Legacy profile follows mquan low-latency tuning.
 	case Quality480p:
 		return videoSettings{640, 480, 25, "veryfast", "", "2000k", "600k", "22"}, nil
 	case Quality720p:

@@ -31,9 +31,10 @@ func (v Viewer) Play(ctx context.Context, profile stream.Profile, packets <-chan
 		"-autoexit",
 		"-fflags", "nobuffer+discardcorrupt",
 		"-flags", "low_delay",
+		"-max_delay", "0",
 		"-framedrop", "-noinfbuf",
-		"-probesize", "65536",
-		"-analyzeduration", "300000",
+		"-probesize", "32768",
+		"-analyzeduration", "200000",
 		"-f", "mpegts", "-i", "pipe:0",
 	}
 	if !profile.Audio {

@@ -53,7 +53,7 @@ func (c Capture) arguments() ([]string, error) {
 			return nil, errors.New("no microphone selected")
 		}
 		// Combined DirectShow input shares one capture clock for A/V sync on Windows.
-		a = append(a, "-fflags", "nobuffer", "-f", "dshow", "-rtbufsize", "64M")
+		a = append(a, "-fflags", "nobuffer", "-f", "dshow", "-rtbufsize", "64M", "-audio_buffer_size", "40")
 		a = inputVideoOptions(a)
 		a = append(a, "-i", "video="+c.Camera+":audio="+c.Microphone)
 		inputs++
@@ -89,7 +89,7 @@ func (c Capture) arguments() ([]string, error) {
 					return nil, errors.New("no microphone selected")
 				}
 				if runtime.GOOS == "windows" {
-					a = append(a, "-fflags", "nobuffer", "-f", "dshow", "-rtbufsize", "16M", "-i", "audio="+c.Microphone)
+					a = append(a, "-fflags", "nobuffer", "-f", "dshow", "-rtbufsize", "16M", "-audio_buffer_size", "40", "-i", "audio="+c.Microphone)
 				} else {
 					a = append(a, "-fflags", "nobuffer", "-thread_queue_size", "32", "-f", "pulse", "-i", c.Microphone)
 				}
@@ -105,7 +105,7 @@ func (c Capture) arguments() ([]string, error) {
 		} else {
 			a = append(a, "-b:v", quality.bitrate)
 		}
-		a = append(a, "-maxrate", quality.maxrate, "-bufsize", quality.buffer, "-g", fps, "-keyint_min", fps, "-sc_threshold", "0", "-bf", "0")
+		a = append(a, "-maxrate", quality.maxrate, "-bufsize", quality.buffer, "-g", "15", "-keyint_min", "15", "-sc_threshold", "0", "-bf", "0")
 	}
 	if c.Profile.Audio {
 		a = append(a, "-map", strconv.Itoa(inputs-1)+":a:0", "-c:a", "aac", "-b:a", "64k", "-ar", "48000", "-ac", "1", "-af", "aresample=async=1")
@@ -117,7 +117,7 @@ func (c Capture) arguments() ([]string, error) {
 	if c.TimestampOffset > 0 {
 		a = append(a, "-output_ts_offset", strconv.FormatFloat(c.TimestampOffset.Seconds(), 'f', 6, 64))
 	}
-	a = append(a, "-f", "mpegts", "-mpegts_flags", flags, "-muxdelay", "0", "-muxpreload", "0", "-flush_packets", "1", "pipe:1")
+	a = append(a, "-max_delay", "0", "-max_interleave_delta", "50000", "-f", "mpegts", "-mpegts_flags", flags, "-muxdelay", "0", "-muxpreload", "0", "-flush_packets", "1", "pipe:1")
 	return a, nil
 }
 

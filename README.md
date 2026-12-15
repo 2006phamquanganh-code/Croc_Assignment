@@ -269,6 +269,36 @@ received an independent security audit.
 See the [secure chat specification](src/docs/SECURE_CHAT_SPEC.md) for the wire
 protocol, limits and validation plan.
 
+### Two-way video calls, chat and a self-hosted UDP relay
+
+Both users install this build plus FFmpeg/ffplay. Create with `croc call`, join
+with `croc call --join`, and privately share the single printed invitation.
+Both endpoints send camera/microphone and receive the other person's media;
+chat stays in the terminal while video plays in a native window. Each user can
+type `/quality 480p`, `/quality 720p`, `/quality 1080p`, `/camera` and `/mic` to
+control their own outgoing stream. This is a CLI workflow, not a browser UI.
+
+After merging mquan `eb627c57`, calls/streams default to LAN discovery/direct
+UDP. There is **no automatic public-relay selection** for these commands. For
+different networks, run a reachable relay built from this branch and pass its
+address explicitly on both clients, for example:
+
+```bash
+# On the relay machine (choose your own relay password):
+croc --pass YOUR_RELAY_PASSWORD relay --host 0.0.0.0 --ports 9009,9010
+# On A:
+croc --relay RELAY_HOST:9009 --pass YOUR_RELAY_PASSWORD call --no-local
+# On B:
+croc --relay RELAY_HOST:9009 --pass YOUR_RELAY_PASSWORD call --no-local --join
+```
+
+Control/chat use authenticated TCP; the server forwards encrypted media over
+UDP on port 9009, with TCP fallback on that relay. Across networks the relay
+must be reachable from both clients; running one behind NAT without forwarding
+does not make it Internet-accessible. No remote server has been provisioned.
+See the [Vietnamese LAN/relay demo guide](src/docs/CROC_CALL_DEMO.md) and
+[merge/change notes](src/docs/CROC_CALL_CHANGELOG.md).
+
 ### Camera/audio streaming with concurrent terminal chat (Windows/Linux)
 
 Build this branch on both machines. Install `ffmpeg` on the sender and `ffplay`
@@ -316,7 +346,7 @@ croc stream --audio-only
 croc stream --camera /dev/video0 --microphone SOURCE_NAME
 ```
 
-The original mquan LAN/relay routing remains in use. Discovery uses IPv4 multicast
+The mquan LAN/relay routing remains in use. Discovery uses subnet broadcast and IPv4 multicast
 `239.255.77.77:10010/UDP`; control uses a direct TCP listener and media uses
 direct encrypted UDP on negotiated ephemeral ports. Discovery is only a hint:
 PAKE verifies the invitation, and HKDF derives separate AES-GCM keys for
@@ -333,8 +363,9 @@ croc stream --join --connect 192.168.1.10:10011
 
 Both machines must permit the direct TCP/UDP traffic. `--connect` bypasses
 discovery; it does not bypass wireless client isolation or blocked media ports.
-`--local` limits streaming to LAN; `--no-local` uses the configured or public
-croc relay, preferring UDP relay and falling back to TCP. Neither browsers nor
+`--local` limits streaming to LAN; `--relay HOST:PORT` configures a relay and
+`--no-local` requires that explicit address. Media prefers UDP relay and falls
+back to TCP on the same relay. Neither browsers nor
 full WebRTC nor automatic quality adaptation are included. Poor Wi-Fi can cause visible/audio corruption
 until decoder recovery. Existing file, chat, SSH and relay modes keep their
 existing transports.
