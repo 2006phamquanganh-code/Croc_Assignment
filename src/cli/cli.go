@@ -99,6 +99,7 @@ func newApp() *cli.App {
       CROC_SECRET=six-word-invitation croc ssh`
 	app.Commands = []*cli.Command{
 		streamCommand(),
+		callCommand(),
 		{
 			Name:        "send",
 			Usage:       "send file(s), or folder (see options with croc send -h)",

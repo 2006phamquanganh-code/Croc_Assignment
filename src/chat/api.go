@@ -23,6 +23,8 @@ const (
 	Uncertain
 	Closed
 	Failed
+	// Info is a local presentation event; it is not a terminal-chat wire type.
+	Info
 )
 
 type Event struct {

@@ -42,6 +42,37 @@ func TestViewerDeclinesBeforeCapture(t *testing.T) {
 	}
 }
 
+func TestMediaEOFRequiresAuthenticatedStop(t *testing.T) {
+	for _, graceful := range []bool{false, true} {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		a, b := net.Pipe()
+		local := &controlChannel{c: comm.New(a), sendCipher: testCipher(t, "control/host-to-viewer"), receiveCipher: testCipher(t, "control/viewer-to-host")}
+		peer := &controlChannel{c: comm.New(b), sendCipher: testCipher(t, "control/viewer-to-host"), receiveCipher: testCipher(t, "control/host-to-viewer")}
+		peerDone := make(chan struct{})
+		go func() {
+			defer close(peerDone)
+			defer b.Close()
+			if !graceful {
+				time.Sleep(30 * time.Millisecond)
+				return
+			}
+			time.Sleep(30 * time.Millisecond)
+			if err := peer.send(controlStop, nil); err != nil {
+				return
+			}
+			_, _, _ = peer.receive(time.Second)
+		}()
+		err := runActive(ctx, local, nil, nil, func(context.Context) error { return io.EOF }, nil)
+		a.Close()
+		b.Close()
+		cancel()
+		<-peerDone
+		if (err == nil) != graceful {
+			t.Fatalf("graceful=%t: %v", graceful, err)
+		}
+	}
+}
+
 func TestControlDisconnectStopsMediaWorkers(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

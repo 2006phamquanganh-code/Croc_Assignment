@@ -269,7 +269,7 @@ received an independent security audit.
 See the [secure chat specification](src/docs/SECURE_CHAT_SPEC.md) for the wire
 protocol, limits and validation plan.
 
-### LAN camera and audio streaming (v1, Linux)
+### Camera/audio streaming with concurrent terminal chat (Windows/Linux)
 
 Build this branch on both machines. Install `ffmpeg` on the sender and `ffplay`
 on the viewer; microphone selection also uses `pactl` with PulseAudio or
@@ -287,16 +287,26 @@ croc stream --join
 ```
 
 The viewer discovers available senders, selects a session and enters the
-invitation at a hidden prompt. After authentication, accept opening the player.
-The sender then confirms starting capture. Video and audio play in a separate
+invitation at a hidden prompt. In an interactive terminal, both people can chat
+while video continues, using the same invitation and authenticated control
+connection. Capture/player start after authentication; `--no-chat` retains the
+legacy stream-only confirmation flow. Video and audio play in a separate
 ffplay window; closing that window or pressing Ctrl+C ends the session and
 stops capture. Invitations are single-use, with at most eight failed
 authentication attempts and a two-hour session limit.
 
-V1 sends one way using fixed H.264 video at **640x480, 25 fps, 1 Mbit/s** and
-optional **AAC mono audio at 48 kHz, 64 kbit/s**, packaged as MPEG-TS. Quality
-selection is planned for v2. Camera input is scaled to the fixed output size;
-unsupported devices report FFmpeg diagnostics. There is no recording feature.
+Video/audio remain one-way, sender to viewer. Text chat is two-way and encrypted
+over the stream control channel, with delivery receipts and a 1119-byte UTF-8
+message limit. Both endpoints need this build for chat. There is no recording.
+
+Choose sender quality with `croc stream --quality 720p`: 480p (default,
+640x480/25fps), 720p (1280x720/30fps), or 1080p (1920x1080/30fps). H.264 and
+optional AAC mono 48kHz/64kbit/s remain packaged as MPEG-TS. During a chat-enabled
+stream the sender can type `/quality 1080p` or `/quality 480p`; `/status` reports
+settings. Changing quality briefly restarts capture while chat and the network
+session continue. Actual detail depends on camera, lighting, CPU and bandwidth.
+Unsupported camera modes may fall back to 480p; there is no automatic bitrate
+adaptation. See the [Vietnamese demo guide](src/docs/STREAM_CHAT_QUALITY.md).
 
 Explicit devices and audio-only capture are also supported:
 
@@ -306,7 +316,7 @@ croc stream --audio-only
 croc stream --camera /dev/video0 --microphone SOURCE_NAME
 ```
 
-This mode uses **no relay**. Discovery uses IPv4 multicast
+The original mquan LAN/relay routing remains in use. Discovery uses IPv4 multicast
 `239.255.77.77:10010/UDP`; control uses a direct TCP listener and media uses
 direct encrypted UDP on negotiated ephemeral ports. Discovery is only a hint:
 PAKE verifies the invitation, and HKDF derives separate AES-GCM keys for
@@ -323,8 +333,9 @@ croc stream --join --connect 192.168.1.10:10011
 
 Both machines must permit the direct TCP/UDP traffic. `--connect` bypasses
 discovery; it does not bypass wireless client isolation or blocked media ports.
-V1 does not implement NAT traversal, Internet relaying, browsers, full WebRTC
-or automatic quality adaptation. Poor Wi-Fi can cause visible/audio corruption
+`--local` limits streaming to LAN; `--no-local` uses the configured or public
+croc relay, preferring UDP relay and falling back to TCP. Neither browsers nor
+full WebRTC nor automatic quality adaptation are included. Poor Wi-Fi can cause visible/audio corruption
 until decoder recovery. Existing file, chat, SSH and relay modes keep their
 existing transports.
 
@@ -342,6 +353,7 @@ media and SDL's dummy video/audio drivers (no device capture or visible window):
 ```bash
 go build -o /tmp/croc-stream .
 python3 scripts/test-stream-local.py --binary /tmp/croc-stream
+python3 scripts/test-stream-chat.py --binary /tmp/croc-stream
 CROC_STREAM_MEDIA_TEST=1 go test -race ./src/stream/...
 CROC_STREAM_LAN_TEST=1 go test ./src/stream -run TestLANDiscovery -v
 ```

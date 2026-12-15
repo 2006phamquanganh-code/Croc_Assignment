@@ -19,6 +19,9 @@ const (
 	controlStats
 	controlFallbackTCP
 	controlFallbackTCPAck
+	controlText
+	controlTextAck
+	controlReturnStream
 )
 
 type controlChannel struct {
@@ -26,6 +29,9 @@ type controlChannel struct {
 	sendCipher, receiveCipher *packetCipher
 	mu                        sync.Mutex
 	readSequence              uint64
+	conversation              *Conversation
+	relayAddress              string
+	relayConfig               RelayConfig
 	// Active streaming owns graceful cancellation, sending STOP before TCP close.
 	disarmCancellation func() bool
 }
@@ -49,7 +55,7 @@ func (c *controlChannel) receive(timeout time.Duration) (byte, []byte, error) {
 		return 0, nil, err
 	}
 	kind, seq, body, err := c.receiveCipher.open(packet)
-	if err != nil || kind != kindControl || seq != c.readSequence+1 || len(body) == 0 || body[0] < controlOffer || body[0] > controlFallbackTCPAck {
+	if err != nil || kind != kindControl || seq != c.readSequence+1 || len(body) == 0 || body[0] < controlOffer || body[0] > controlReturnStream {
 		return 0, nil, errors.New("invalid stream control message")
 	}
 	c.readSequence = seq

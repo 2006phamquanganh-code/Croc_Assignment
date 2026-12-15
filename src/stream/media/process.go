@@ -4,7 +4,10 @@ package media
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -64,5 +67,36 @@ func FindTool(name string) (string, error) {
 		}
 		return "", fmt.Errorf("%s is required for streaming; install FFmpeg first: %w", name, err)
 	}
-	return path, nil
+	return resolveSimpleShim(path, name), nil
+}
+
+// Scoop's simple shim launches another process. Resolve only path-only shims
+// so cancellation/reaping targets the actual capture process, not its wrapper.
+func resolveSimpleShim(path, name string) string {
+	if runtime.GOOS != "windows" || !strings.EqualFold(filepath.Ext(path), ".exe") {
+		return path
+	}
+	data, err := os.ReadFile(strings.TrimSuffix(path, filepath.Ext(path)) + ".shim")
+	if err != nil || len(data) > 4096 {
+		return path
+	}
+	var target string
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if !strings.HasPrefix(line, "path = ") || target != "" {
+			return path
+		}
+		target = strings.Trim(strings.TrimSpace(strings.TrimPrefix(line, "path = ")), "\"")
+	}
+	if !filepath.IsAbs(target) || !strings.EqualFold(filepath.Base(target), name+".exe") {
+		return path
+	}
+	info, err := os.Stat(target)
+	if err != nil || !info.Mode().IsRegular() {
+		return path
+	}
+	return target
 }

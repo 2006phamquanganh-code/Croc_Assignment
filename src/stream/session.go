@@ -18,8 +18,8 @@ import (
 	"golang.org/x/time/rate"
 )
 
-// Version one has a single media profile: H.264 640x480/25fps, 1 Mbit/s;
-// optional AAC 48kHz mono/64 kbit/s, carried in MPEG-TS.
+// Profile negotiates tracks; H.264 carries resolution changes in-band.
+// Optional AAC remains 48kHz mono/64 kbit/s, carried in MPEG-TS.
 type Profile struct{ Video, Audio bool }
 
 // Publisher must stop on ctx cancellation. emit accepts one MPEG-TS datagram.
@@ -30,7 +30,10 @@ type Publisher func(ctx context.Context, emit func([]byte) error) error
 type Player func(ctx context.Context, profile Profile, packets <-chan []byte, ready func()) error
 
 type Options struct {
-	Profile Profile
+	Profile      Profile
+	Conversation *Conversation
+	// MediaBytesPerSecond overrides the legacy 300 kB/s cap for HD encoders.
+	MediaBytesPerSecond int
 	// Confirm runs after authentication and before capture begins.
 	Confirm func(context.Context, Profile) error
 	Status  func(string)
@@ -73,6 +76,13 @@ func status(opts Options, s string) {
 	}
 }
 
+func mediaRate(opts Options) rate.Limit {
+	if opts.MediaBytesPerSecond > 0 {
+		return rate.Limit(opts.MediaBytesPerSecond)
+	}
+	return 300000
+}
+
 // Serve consumes a single-use invitation. Failed PAKE attempts are bounded to
 // eight per invitation; each handshake has a ten-second absolute deadline.
 func (h *Host) Serve(ctx context.Context, opts Options, publish Publisher) error {
@@ -106,7 +116,7 @@ func (h *Host) Serve(ctx context.Context, opts Options, publish Publisher) error
 		stopConn := context.AfterFunc(ctx, func() { conn.Close() })
 		defer stopConn()
 		status(opts, "Authenticated")
-		ctrl := &controlChannel{c: c, sendCipher: keys.controlSend, receiveCipher: keys.controlReceive, disarmCancellation: stopConn}
+		ctrl := &controlChannel{c: c, sendCipher: keys.controlSend, receiveCipher: keys.controlReceive, disarmCancellation: stopConn, conversation: opts.Conversation, relayConfig: opts.Relay}
 		return serveAuthenticated(ctx, conn, ctrl, keys, h.Code, h.Room, opts, publish)
 	}
 	return errors.New("too many authentication attempts; create a new invitation")
@@ -134,7 +144,7 @@ func Join(ctx context.Context, address, code string, opts Options, play Player) 
 		return err
 	}
 	status(opts, "Authenticated")
-	ctrl := &controlChannel{c: c, sendCipher: keys.controlSend, receiveCipher: keys.controlReceive, disarmCancellation: stop}
+	ctrl := &controlChannel{c: c, sendCipher: keys.controlSend, receiveCipher: keys.controlReceive, disarmCancellation: stop, conversation: opts.Conversation, relayConfig: opts.Relay}
 	return joinAuthenticated(ctx, conn, ctrl, keys, code, components.RoomName, opts, play)
 }
 
@@ -328,7 +338,7 @@ func serveAuthenticated(ctx context.Context, conn net.Conn, ctrl *controlChannel
 			if err = ctrl.send(controlStart, nil); err != nil {
 				return err
 			}
-			status(opts, "Streaming via Direct UDP: fixed 640x480/25fps; Ctrl+C stops")
+			status(opts, "Streaming via Direct UDP: H.264 / MPEG-TS; Ctrl+C stops")
 			sink := &activeMediaSink{cipher: keys.udpSend, udp: udp, remote: remote}
 			defer sink.Close()
 
@@ -397,7 +407,7 @@ func serveAuthenticated(ctx context.Context, conn net.Conn, ctrl *controlChannel
 			return runActive(ctx, ctrl, sink, onFallback, func(runCtx context.Context) error {
 				// 2.4 Mbit/s cap with a 32-datagram (~37 KB) burst so H.264 IDR
 				// keyframes never stall the FFmpeg stdout pipe.
-				limiter := rate.NewLimiter(300000, 32*maxDatagram)
+				limiter := rate.NewLimiter(mediaRate(opts), 32*maxDatagram)
 				return publish(runCtx, func(body []byte) error {
 					if !validTS(body) {
 						return errors.New("invalid MPEG-TS datagram from capture")
@@ -698,17 +708,28 @@ func runActive(ctx context.Context, ctrl *controlChannel, mediaCloser io.Closer,
 		ctrl.disarmCancellation()
 	}
 	runCtx, cancel := context.WithCancel(ctx)
-	results := make(chan error, 3)
+	results := make(chan error, 4)
+	controlDone := make(chan error, 1)
 	var wg sync.WaitGroup
 	start := func(fn func() error) { wg.Add(1); go func() { defer wg.Done(); results <- fn() }() }
 	start(func() error { return media(runCtx) })
-	start(func() error {
+	if ctrl.conversation != nil {
+		start(func() error { return ctrl.conversation.run(runCtx, ctrl) })
+	}
+	readControl := func() error {
 		for {
 			kind, body, e := ctrl.receive(30 * time.Second)
 			if e != nil {
 				return e
 			}
 			switch kind {
+			case controlText, controlTextAck, controlReturnStream:
+				if ctrl.conversation == nil {
+					return errors.New("peer requires stream chat support")
+				}
+				if e = ctrl.conversation.receive(ctrl, kind, body); e != nil {
+					return e
+				}
 			case controlStop:
 				if len(body) != 0 {
 					return errPacket
@@ -740,7 +761,8 @@ func runActive(ctx context.Context, ctrl *controlChannel, mediaCloser io.Closer,
 				return errors.New("unexpected control message while streaming")
 			}
 		}
-	})
+	}
+	start(func() error { err := readControl(); controlDone <- err; return err })
 	start(func() error {
 		ticker := time.NewTicker(5 * time.Second)
 		defer ticker.Stop()
@@ -767,6 +789,22 @@ func runActive(ctx context.Context, ctrl *controlChannel, mediaCloser io.Closer,
 	case err = <-results:
 	case <-ctx.Done():
 		err = ctx.Err()
+	}
+	// Relay media and control use separate TCP connections. A media EOF may
+	// arrive before the authenticated STOP already in flight on control.
+	// Only a verified STOP turns that EOF into graceful closure.
+	if errors.Is(err, io.EOF) {
+		timer := time.NewTimer(300 * time.Millisecond)
+		select {
+		case controlErr := <-controlDone:
+			if errors.Is(controlErr, errPeerStopped) {
+				err = controlErr
+			}
+		case <-timer.C:
+		case <-ctx.Done():
+			err = ctx.Err()
+		}
+		timer.Stop()
 	}
 	_ = ctrl.send(controlStop, nil)
 	cancel()

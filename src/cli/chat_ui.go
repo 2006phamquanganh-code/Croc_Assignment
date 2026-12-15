@@ -184,7 +184,14 @@ func chatDraftTail(draft []rune, width int) string {
 	return strings.Join(parts[start:], "")
 }
 
-func runChatUI(ctx context.Context, s *chat.Session, input <-chan chatInputResult, output io.Writer) error {
+type chatUISession interface {
+	Events() <-chan chat.Event
+	SendText(string) (uint64, error)
+	Close()
+	Wait() error
+}
+
+func runChatUI(ctx context.Context, s chatUISession, input <-chan chatInputResult, output io.Writer, connectedText ...string) error {
 	var editor chatEditor
 	defer func() { clear(editor.draft); clear(editor.partial); fmt.Fprint(output, "\r\x1b[2K\r\n") }()
 	pending := make(map[uint64]bool)
@@ -229,8 +236,17 @@ func runChatUI(ctx context.Context, s *chat.Session, input <-chan chatInputResul
 				return true
 			case "/help":
 				line("/help  /clear  /quit; start with // to send a leading slash")
+				if extra, ok := s.(interface{ ExtraHelp() string }); ok {
+					line(extra.ExtraHelp())
+				}
 				return true
 			default:
+				if extra, ok := s.(interface{ HandleCommand(string) (string, bool) }); ok {
+					if message, handled := extra.HandleCommand(text); handled {
+						line(safeChatText(message))
+						return true
+					}
+				}
 				line("Unknown command. Use /help.")
 				return false
 			}
@@ -278,7 +294,11 @@ func runChatUI(ctx context.Context, s *chat.Session, input <-chan chatInputResul
 			switch e.Type {
 			case chat.Connected:
 				active = true
-				line("Secure chat connected. /help lists commands; Ctrl+C exits.")
+				message := "Secure chat connected. /help lists commands; Ctrl+C exits."
+				if len(connectedText) > 0 {
+					message = connectedText[0]
+				}
+				line(message)
 			case chat.MessageReceived:
 				line("Peer: " + safeChatText(e.Text))
 			case chat.Sent:
@@ -292,6 +312,8 @@ func runChatUI(ctx context.Context, s *chat.Session, input <-chan chatInputResul
 				if pending[e.ID] {
 					line(fmt.Sprintf("[%d] delivery uncertain", e.ID))
 				}
+			case chat.Info:
+				line(safeChatText(e.Text))
 			case chat.Closed, chat.Failed:
 				if len(pending) > 0 {
 					line("Unacknowledged messages have uncertain delivery.")

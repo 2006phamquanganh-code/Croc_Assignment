@@ -137,7 +137,7 @@ func ServeRelay(ctx context.Context, code string, opts Options, publish Publishe
 		return err
 	}
 	status(opts, "Authenticated via relay")
-	ctrl := &controlChannel{c: c, sendCipher: keys.controlSend, receiveCipher: keys.controlReceive, disarmCancellation: stopCtrl}
+	ctrl := &controlChannel{c: c, sendCipher: keys.controlSend, receiveCipher: keys.controlReceive, disarmCancellation: stopCtrl, conversation: opts.Conversation, relayAddress: addr, relayConfig: opts.Relay}
 
 	// Offer with UDP port 0 indicates relay mode; offer[4:36] is the host challenge for UDP relay check.
 	offer := make([]byte, 36)
@@ -292,10 +292,10 @@ func ServeRelay(ctx context.Context, code string, opts Options, publish Publishe
 		if err = ctrl.send(controlStart, nil); err != nil {
 			return err
 		}
-		status(opts, fmt.Sprintf("Streaming via TCP relay (%s): fixed 640x480/25fps; Ctrl+C stops", addr))
+		status(opts, fmt.Sprintf("Streaming via TCP relay (%s): H.264 / MPEG-TS; Ctrl+C stops", addr))
 
 		return runActive(ctx, ctrl, closerFunc(func() error { mediaComm.Close(); return nil }), nil, func(runCtx context.Context) error {
-			limiter := rate.NewLimiter(300000, 32*maxDatagram)
+			limiter := rate.NewLimiter(mediaRate(opts), 32*maxDatagram)
 			return publish(runCtx, func(body []byte) error {
 				if !validTS(body) {
 					return errors.New("invalid MPEG-TS datagram from capture")
@@ -327,7 +327,7 @@ func ServeRelay(ctx context.Context, code string, opts Options, publish Publishe
 	if err = ctrl.send(controlStart, nil); err != nil {
 		return err
 	}
-	status(opts, fmt.Sprintf("Streaming via UDP relay (%s): fixed 640x480/25fps; Ctrl+C stops", addr))
+	status(opts, fmt.Sprintf("Streaming via UDP relay (%s): H.264 / MPEG-TS; Ctrl+C stops", addr))
 
 	sink := &activeMediaSink{cipher: keys.udpSend, udp: udp, remote: relayUDPAddr}
 	defer sink.Close()
@@ -382,7 +382,7 @@ func ServeRelay(ctx context.Context, code string, opts Options, publish Publishe
 	}
 
 	return runActive(ctx, ctrl, sink, onFallback, func(runCtx context.Context) error {
-		limiter := rate.NewLimiter(300000, 32*maxDatagram)
+		limiter := rate.NewLimiter(mediaRate(opts), 32*maxDatagram)
 		return publish(runCtx, func(body []byte) error {
 			if !validTS(body) {
 				return errors.New("invalid MPEG-TS datagram from capture")
@@ -425,7 +425,7 @@ func JoinRelay(ctx context.Context, code string, opts Options, play Player) erro
 		return err
 	}
 	status(opts, "Authenticated via relay")
-	ctrl := &controlChannel{c: c, sendCipher: keys.controlSend, receiveCipher: keys.controlReceive, disarmCancellation: stopCtrl}
+	ctrl := &controlChannel{c: c, sendCipher: keys.controlSend, receiveCipher: keys.controlReceive, disarmCancellation: stopCtrl, conversation: opts.Conversation, relayAddress: addr, relayConfig: opts.Relay}
 
 	offer, err := ctrl.expect(controlOffer, 10*time.Second)
 	if err != nil {

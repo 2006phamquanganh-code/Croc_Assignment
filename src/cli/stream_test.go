@@ -11,6 +11,10 @@ func TestStreamOptions(t *testing.T) {
 		ok   bool
 	}{
 		{[]string{"croc", "stream"}, true},
+		{[]string{"croc", "stream", "--quality", "720p"}, true},
+		{[]string{"croc", "stream", "--quality", "1080p"}, true},
+		{[]string{"croc", "stream", "--quality", "bad"}, false},
+		{[]string{"croc", "stream", "--join", "--quality", "720p"}, false},
 		{[]string{"croc", "--yes", "stream", "--test-source"}, true},
 		{[]string{"croc", "stream", "--join", "--connect", "127.0.0.1:1234"}, true},
 		{[]string{"croc", "stream", "--connect", "127.0.0.1:1234"}, false},
