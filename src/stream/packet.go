@@ -1,5 +1,5 @@
 // Package stream implements mquan's authenticated media transports, in-stream
-// chat and paired streams for duplex calls. LAN uses direct TCP control and
+// chat. LAN uses direct TCP control and
 // UDP media; explicit self-hosted relays support UDP media with TCP fallback.
 package stream
 

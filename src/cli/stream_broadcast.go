@@ -21,9 +21,6 @@ func validateBroadcastOptions(c *cli.Context) error {
 		}
 		return nil
 	}
-	if c.Command.Name == "call" || c.Bool("two-way") {
-		return errors.New("broadcast is one-way media; use stream --broadcast")
-	}
 	if c.IsSet("relay") && !c.Bool("no-local") {
 		return errors.New("broadcast with --relay requires --no-local")
 	}

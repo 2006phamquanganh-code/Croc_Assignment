@@ -1,4 +1,4 @@
-"""Two real CLIs: one-way video plus concurrent duplex chat and live quality.
+"""Two real CLIs: one-way video plus concurrent chat and live quality.
 
 Uses synthetic media and SDL dummy drivers; opens no camera or microphone.
 Invitations are carried in process memory/environment and redacted in logs.
@@ -55,7 +55,7 @@ def free_port():
         return reserve.getsockname()[1]
 
 
-def exercise(binary, relay_mode, duplex=False, require_udp=False, require_punch=False):
+def exercise(binary, relay_mode, require_udp=False, require_punch=False):
     env = os.environ.copy()
     for name in ["CROC_SECRET", "CROC_RELAY", "CROC_PASS"]:
         env.pop(name, None)
@@ -86,9 +86,8 @@ def exercise(binary, relay_mode, duplex=False, require_udp=False, require_punch=
         # With a loopback-only listener the invite has no LAN advertisement.
         # This exercises automatic relay rendezvous after an empty LAN search.
         mode = relay_flags if relay_mode and not require_punch else ["--listen", "127.0.0.1:0"]
-        command = "call" if duplex else "stream"
         initial_quality = "720p"
-        host = launch(base + [command, "--stdio", "--test-source", "--mic", "--quality", initial_quality] + mode, env)
+        host = launch(base + ["stream", "--stdio", "--test-source", "--mic", "--quality", initial_quality] + mode, env)
         children.append(host)
         transport_peers.append(("A", host))
         invitation = wait(host, r"Stream invitation: ([a-z-]+)")[1]
@@ -96,8 +95,7 @@ def exercise(binary, relay_mode, duplex=False, require_udp=False, require_punch=
             destination = [] if require_punch else relay_flags
         else:
             destination = ["--connect", wait(host, r"TCP listener: (127\.0\.0\.1:\d+)")[1]]
-        local_capture = ["--test-source", "--quality", initial_quality] if duplex else []
-        viewer = launch(base + [command, "--join", "--stdio"] + local_capture + destination, dict(env, CROC_SECRET=invitation))
+        viewer = launch(base + ["stream", "--join", "--stdio"] + destination, dict(env, CROC_SECRET=invitation))
         children.append(viewer)
         transport_peers.append(("B", viewer))
         wait(host, "Stream bao mat da ket noi")
@@ -116,21 +114,11 @@ def exercise(binary, relay_mode, duplex=False, require_udp=False, require_punch=
             wait(host, "Peer: Chat sau khi doi " + quality)
             wait(viewer, "received by peer")
         time.sleep(3)
-        if duplex:
-            send(viewer, "/quality 480p")
-            wait(viewer, "Dang ap dung: .*Chat luong: 480p")
-            time.sleep(2)
-            send(host, "A van nhin B va chat sau khi B doi chat luong")
-            wait(viewer, "Peer: A van nhin B va chat sau khi B doi chat luong")
-            wait(host, "received by peer")
-            if os.name == "nt":
-                query = f"Get-CimInstance Win32_Process -Filter 'ParentProcessId={host[0].pid} OR ParentProcessId={viewer[0].pid}' | Select-Object -ExpandProperty Name"
-                workers = subprocess.run(["powershell.exe", "-NoProfile", "-Command", query], capture_output=True, text=True, check=True).stdout.lower().split()
-                if workers.count("ffmpeg.exe") != 2 or workers.count("ffplay.exe") != 2:
-                    raise RuntimeError(f"Expected two captures and two players: {workers}")
         if host[0].poll() is not None or viewer[0].poll() is not None:
             raise RuntimeError(f"stream exited early: {host[2][-10:]} {viewer[2][-10:]}")
         send(host, "/quit")
+        for child in [host, viewer]:
+            child[0].stdin.close()
         for child in [host, viewer]:
             if child[0].wait(timeout=10) != 0:
                 raise RuntimeError(f"unclean shutdown: {child[2][-12:]}")
@@ -140,10 +128,10 @@ def exercise(binary, relay_mode, duplex=False, require_udp=False, require_punch=
                 if "UDP relay unavailable" in history or "Streaming via TCP relay" in history or "Receiving stream via TCP relay" in history:
                     raise RuntimeError(f"{tag} unexpectedly fell back to TCP")
                 transport = "direct UDP (NAT hole punching)" if require_punch else "UDP relay"
-                required = [f"Streaming via {transport}", f"Receiving stream via {transport}"] if duplex else [f"Streaming via {transport}" if tag == "A" else f"Receiving stream via {transport}"]
-                if not all(pattern in history for pattern in required):
+                direction = "Streaming" if tag == "A" else "Receiving stream"
+                if f"{direction} via {transport}" not in history:
                     raise RuntimeError(f"{tag} did not confirm {transport}")
-        print(f"PASS {'duplex' if duplex else 'one-way'} {'private relay rendezvous' if relay_mode else 'LAN'}: real FFmpeg/ffplay, concurrent Unicode chat/ACK, quality controls, continued chat and graceful close.", flush=True)
+        print(f"PASS one-way {'private relay rendezvous' if relay_mode else 'LAN'}: real FFmpeg/ffplay, concurrent Unicode chat/ACK, quality controls, continued chat and graceful close.", flush=True)
     finally:
         if relay_mode:
             for tag, child in transport_peers:
@@ -170,10 +158,9 @@ def exercise(binary, relay_mode, duplex=False, require_udp=False, require_punch=
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
-    parser.add_argument("--duplex", action="store_true")
     transport = parser.add_mutually_exclusive_group()
     transport.add_argument("--require-udp", action="store_true", help="require UDP through the private relay")
     transport.add_argument("--require-punch", action="store_true", help="require direct UDP after private relay rendezvous")
     args = parser.parse_args()
     for relay_mode in [False, True]:
-        exercise(args.binary.resolve(), relay_mode, args.duplex, args.require_udp, args.require_punch)
+        exercise(args.binary.resolve(), relay_mode, args.require_udp, args.require_punch)

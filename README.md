@@ -1,17 +1,16 @@
 # Croc Media
 
-Croc Media là nhánh `quang_anh` của dự án Croc. Hai người chạy lệnh trên máy của mình, chia sẻ một mã mời và dùng terminal để chat hoặc điều khiển cuộc gọi. Khi có video, hình và tiếng của đầu bên kia được phát bằng FFplay.
+Croc Media là nhánh `quang_anh` của dự án Croc. Người phát gửi hình webcam và âm thanh cho người xem bằng mã mời. Hai bên có thể chat ngay trong terminal đang chạy stream hoặc mở một phiên chat riêng. Người xem dùng FFplay để phát hình và tiếng.
 
 | Tính năng | Máy A tạo phiên | Máy B tham gia |
 | --- | --- | --- |
-| Gọi video và âm thanh hai chiều, chat trong lúc gọi | `croc call` | `croc call --join` |
 | Phát webcam một chiều, hai người vẫn chat được | `croc stream` | `croc stream --join` |
 | Chat riêng trong terminal | `croc chat` | `croc chat --join` |
 | Phát cho nhiều người | Ví dụ và cách cấp chỗ xem trong [tài liệu hệ thống](src/docs/CROC_MEDIA.md#phát-cho-nhiều-người) | Cùng một mã mời cho mọi người xem |
 
 ## Clone và build
 
-Cả hai máy cài Git và Go theo phiên bản trong [go.mod](go.mod). Với gọi video, cả hai máy cần có `ffmpeg` và `ffplay` trong PATH. Với stream, máy phát cần FFmpeg có encoder `libx264`, máy xem cần FFplay. Chat riêng chỉ cần Croc và terminal tương tác.
+Cả hai máy cài Git và Go theo phiên bản trong [go.mod](go.mod). Máy phát cần FFmpeg có encoder `libx264`, máy xem cần FFplay. Đặt chương trình tương ứng trong PATH. Chat riêng chỉ cần Croc và terminal tương tác.
 
 **Windows, trong PowerShell**
 
@@ -29,13 +28,15 @@ cd Croc_Assignment
 go build -o croc .
 ```
 
-## Gọi thử trên hai máy
+## Phát webcam thử trên hai máy
 
-1. Máy A chạy `croc call`, chọn thiết bị nếu được hỏi và gửi riêng mã mời cho B.
-2. Máy B chạy `croc call --join`, nhập mã và nhấn Enter. Ô nhập mã ẩn ký tự.
-3. Hai người xem video trong cửa sổ FFplay và gõ tin nhắn trong terminal. Gõ `/camera`, `/mic`, `/quality 720p` hoặc `/quit` để điều khiển phiên.
+1. Máy A chạy `croc stream`, chọn thiết bị nếu được hỏi và gửi riêng `Stream invitation` cho B. Thêm `--mic --quality 720p` nếu muốn bật micro và phát HD ngay từ đầu.
+2. Máy B chạy `croc stream --join`, nhập mã và nhấn Enter. Ô nhập mã ẩn ký tự.
+3. B xem video trong FFplay. Cả hai gõ tin nhắn trong terminal. A có thể dùng `/camera`, `/mic` và `/quality 720p`. Gõ `/quit` để kết thúc.
 
-Nếu chạy từ thư mục vừa build, thay `croc` trong các lệnh bằng `.\croc.exe` trên Windows hoặc `./croc` trên Linux. Cùng lệnh dùng được khi hai máy cùng LAN hoặc khác Wi-Fi. `call` và `stream` ưu tiên đường trực tiếp trong LAN, còn bản build có sẵn relay của dự án cho kết nối Internet. `chat` dùng relay này qua TCP.
+Nếu chạy từ thư mục vừa build, thay `croc` bằng `.\croc.exe` trên Windows hoặc `./croc` trên Linux. Cùng lệnh dùng được khi hai máy cùng LAN hoặc khác Wi-Fi. `stream` ưu tiên LAN, sau đó dùng relay dự án đã có sẵn trong bản build. `chat` dùng relay này qua TCP.
+
+Nếu `croc stream` hiện `looking for sender...` hoặc `Enter receive code`, chạy `Get-Command croc -All` trong PowerShell để xem file đang được chọn. Nếu đường dẫn trỏ tới Scoop hay WinGet, chạy `.\croc.exe stream` từ thư mục dự án để dùng đúng bản vừa build.
 
 ## Đọc thêm
 

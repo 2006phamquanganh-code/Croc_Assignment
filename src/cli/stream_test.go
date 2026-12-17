@@ -1,8 +1,9 @@
 package cli
 
 import (
-	"github.com/schollz/croc/v11/internal/cli"
 	"testing"
+
+	"github.com/schollz/croc/v11/internal/cli"
 )
 
 func TestStreamOptions(t *testing.T) {
@@ -33,7 +34,7 @@ func TestStreamOptions(t *testing.T) {
 		{[]string{"croc", "stream", "secret-code"}, false},
 		{[]string{"croc", "stream", "--broadcast", "--viewers", "3"}, true},
 		{[]string{"croc", "stream", "--broadcast", "--viewers", "9"}, false},
-		{[]string{"croc", "stream", "--broadcast", "--two-way"}, false},
+		{[]string{"croc", "stream", "--two-way"}, false},
 		{[]string{"croc", "stream", "--broadcast", "--join", "--connect", "127.0.0.1:10011"}, true},
 		{[]string{"croc", "--relay", "localhost:9009", "stream", "--broadcast", "--no-local", "--join", "--slot", "2"}, true},
 		{[]string{"croc", "--relay", "localhost:9009", "stream", "--broadcast", "--no-local", "--join"}, false},

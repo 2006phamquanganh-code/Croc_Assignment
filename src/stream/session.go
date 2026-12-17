@@ -119,7 +119,7 @@ func (h *Host) Serve(ctx context.Context, opts Options, publish Publisher) error
 		stopConn := context.AfterFunc(ctx, func() { conn.Close() })
 		defer stopConn()
 		status(opts, "Authenticated")
-		ctrl := &controlChannel{c: c, sendCipher: keys.controlSend, receiveCipher: keys.controlReceive, disarmCancellation: stopConn, conversation: opts.Conversation, relayConfig: opts.Relay}
+		ctrl := &controlChannel{c: c, sendCipher: keys.controlSend, receiveCipher: keys.controlReceive, disarmCancellation: stopConn, conversation: opts.Conversation}
 		return serveAuthenticated(ctx, conn, ctrl, keys, h.Code, h.Room, opts, publish)
 	}
 	return errors.New("too many authentication attempts; create a new invitation")
@@ -147,7 +147,7 @@ func Join(ctx context.Context, address, code string, opts Options, play Player) 
 		return err
 	}
 	status(opts, "Authenticated")
-	ctrl := &controlChannel{c: c, sendCipher: keys.controlSend, receiveCipher: keys.controlReceive, disarmCancellation: stop, conversation: opts.Conversation, relayConfig: opts.Relay}
+	ctrl := &controlChannel{c: c, sendCipher: keys.controlSend, receiveCipher: keys.controlReceive, disarmCancellation: stop, conversation: opts.Conversation}
 	return joinAuthenticated(ctx, conn, ctrl, keys, code, components.RoomName, opts, play)
 }
 
@@ -743,7 +743,7 @@ func runActive(ctx context.Context, ctrl *controlChannel, mediaCloser io.Closer,
 				return e
 			}
 			switch kind {
-			case controlText, controlTextAck, controlReturnStream:
+			case controlText, controlTextAck:
 				if ctrl.conversation == nil {
 					return errors.New("peer requires stream chat support")
 				}

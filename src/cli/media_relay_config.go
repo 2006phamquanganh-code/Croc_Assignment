@@ -113,7 +113,7 @@ func resolveMediaRelay(c *cli.Context, useSaved bool) (mediaRelaySettings, error
 
 func mediaRelayConfigCommand() *cli.Command {
 	return &cli.Command{
-		Name: "relay-config", Usage: "save a private relay for call, stream and chat",
+		Name: "relay-config", Usage: "save a private relay for stream and chat",
 		ArgsUsage: "[HOST:PORT]",
 		Flags:     []cli.Flag{&cli.BoolFlag{Name: "clear", Usage: "remove the saved relay"}},
 		Action:    configureMediaRelay,
@@ -175,6 +175,6 @@ func configureMediaRelay(c *cli.Context) error {
 	if err := writeMediaRelaySettings(mediaRelaySettings{Address: address, Password: password}); err != nil {
 		return err
 	}
-	fmt.Fprintf(os.Stdout, "Saved relay for call, stream and chat: %s\n", safeStreamLabel(address))
+	fmt.Fprintf(os.Stdout, "Saved relay for stream and chat: %s\n", safeStreamLabel(address))
 	return nil
 }

@@ -143,7 +143,7 @@ func ServeRelay(ctx context.Context, code string, opts Options, publish Publishe
 		return err
 	}
 	status(opts, "Authenticated via relay")
-	ctrl := &controlChannel{c: c, sendCipher: keys.controlSend, receiveCipher: keys.controlReceive, disarmCancellation: stopCtrl, conversation: opts.Conversation, relayAddress: addr, relayConfig: opts.Relay}
+	ctrl := &controlChannel{c: c, sendCipher: keys.controlSend, receiveCipher: keys.controlReceive, disarmCancellation: stopCtrl, conversation: opts.Conversation}
 
 	// The legacy reserved field is zero unless this peer offers NAT punching.
 	// Old viewers return a zero field and continue with the UDP relay setup.
@@ -473,7 +473,7 @@ func JoinRelay(ctx context.Context, code string, opts Options, play Player) erro
 		return err
 	}
 	status(opts, "Authenticated via relay")
-	ctrl := &controlChannel{c: c, sendCipher: keys.controlSend, receiveCipher: keys.controlReceive, disarmCancellation: stopCtrl, conversation: opts.Conversation, relayAddress: addr, relayConfig: opts.Relay}
+	ctrl := &controlChannel{c: c, sendCipher: keys.controlSend, receiveCipher: keys.controlReceive, disarmCancellation: stopCtrl, conversation: opts.Conversation}
 
 	offer, err := ctrl.expect(controlOffer, 10*time.Second)
 	if err != nil {

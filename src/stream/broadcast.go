@@ -159,7 +159,7 @@ func (h *Host) serveBroadcastViewer(ctx context.Context, conn net.Conn, opts Opt
 	if err == nil {
 		status(opts, "Broadcast viewer authenticated")
 		ctrl := &controlChannel{c: control, sendCipher: keys.controlSend, receiveCipher: keys.controlReceive,
-			disarmCancellation: stop, relayConfig: opts.Relay}
+			disarmCancellation: stop}
 		err = serveAuthenticated(ctx, conn, ctrl, keys, h.Code, h.Room, opts, publish)
 	}
 	if err != nil && ctx.Err() == nil {

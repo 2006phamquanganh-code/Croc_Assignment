@@ -25,19 +25,6 @@ func runStreamWithChat(c *cli.Context, opts stream.Options, live *media.LiveCapt
 		controls = live
 	}
 	s := stream.NewConversation(ctx, controls)
-	if c.Bool("two-way") {
-		path, err := media.FindTool("ffplay")
-		if err != nil {
-			return err
-		}
-		if live == nil {
-			return fmt.Errorf("cuoc goi hai chieu can camera/micro o ca hai dau")
-		}
-		viewer := (media.Viewer{FFplay: path, Title: "Croc Call - nguoi ben kia"}).Play
-		if err := s.EnableDuplex(stream.Duplex{Host: !c.Bool("join"), Profile: opts.Profile, Publish: live.Publish, Play: viewer}); err != nil {
-			return err
-		}
-	}
 	opts.Conversation = s
 	opts.Status = s.Info
 	// Invoking stream authorizes capture after PAKE, never before authentication.
@@ -46,11 +33,7 @@ func runStreamWithChat(c *cli.Context, opts stream.Options, live *media.LiveCapt
 	if live != nil {
 		fmt.Fprintf(os.Stdout, "%s\r\n", safeChatText(live.Status()))
 	}
-	if c.Bool("two-way") {
-		fmt.Fprint(os.Stdout, "Video/am thanh HAI CHIEU + chat; chi chia se MOT ma moi. /help de xem lenh.\r\n")
-	} else {
-		fmt.Fprint(os.Stdout, "Video mot chieu; chat hai chieu cung ma moi. /help de xem lenh.\r\n")
-	}
+	fmt.Fprint(os.Stdout, "Video mot chieu; chat hai chieu cung ma moi. /help de xem lenh.\r\n")
 	fmt.Fprint(os.Stdout, "Camera/micro chi truyen sau khi xac thuc.\r\n")
 	if !c.Bool("stdio") {
 		state, err := term.MakeRaw(int(os.Stdin.Fd()))

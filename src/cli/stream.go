@@ -36,7 +36,6 @@ func streamCommand() *cli.Command {
 		&cli.StringFlag{Name: "quality", Value: "480p", Usage: "sender: 480p, 720p (HD), or 1080p (Full HD)"},
 		&cli.BoolFlag{Name: "no-chat", Usage: "disable terminal chat (legacy stream-only mode)"},
 		&cli.BoolFlag{Name: "stdio", Hidden: true},
-		&cli.BoolFlag{Name: "two-way", Usage: "send and receive live camera/microphone with one invitation"},
 		&cli.BoolFlag{Name: "broadcast", Usage: "one presenter, multiple viewers; use on both presenter and viewers"},
 		&cli.IntFlag{Name: "viewers", Value: 4, Usage: "broadcast presenter: maximum concurrent viewers (2–8)"},
 		&cli.IntFlag{Name: "slot", Usage: "broadcast viewer: assigned slot number when joining via relay"},
@@ -50,7 +49,7 @@ func validateStreamOptions(c *cli.Context, relayCfg stream.RelayConfig) error {
 	allowed := map[string]bool{
 		"join": true, "connect": true, "listen": true,
 		"camera": true, "mic": true, "microphone": true, "audio-only": true, "test-source": true,
-		"yes": true, "no-update-check": true, "quality": true, "no-chat": true, "stdio": true, "two-way": true,
+		"yes": true, "no-update-check": true, "quality": true, "no-chat": true, "stdio": true,
 		"local": true, "no-local": true, "no-nat-punch": true, "relay": true, "pass": true, "debug": true,
 		"broadcast": true, "viewers": true, "slot": true,
 	}
@@ -61,9 +60,6 @@ func validateStreamOptions(c *cli.Context, relayCfg stream.RelayConfig) error {
 	}
 	if c.Bool("join") {
 		for _, name := range []string{"listen", "camera", "mic", "microphone", "audio-only", "test-source", "quality"} {
-			if c.Bool("two-way") && name != "listen" {
-				continue
-			}
 			if c.IsSet(name) {
 				return fmt.Errorf("--%s is a sender option", name)
 			}
@@ -97,9 +93,6 @@ func validateStreamOptions(c *cli.Context, relayCfg stream.RelayConfig) error {
 	if _, err := media.ParseQuality(c.String("quality")); err != nil {
 		return err
 	}
-	if c.Bool("two-way") && c.Bool("no-chat") {
-		return errors.New("two-way video requires the shared chat/control session; remove --no-chat")
-	}
 	if err := validateBroadcastOptions(c); err != nil {
 		return err
 	}
@@ -117,9 +110,6 @@ func streamSession(c *cli.Context) error {
 	if runtime.GOOS != "linux" && runtime.GOOS != "windows" {
 		return errors.New("streaming currently supports Linux and Windows")
 	}
-	if c.Bool("two-way") && !c.Bool("stdio") && (!term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd()))) {
-		return errors.New("hay chay cuoc goi trong terminal tuong tac")
-	}
 	if c.Bool("debug") {
 		log.SetLevel("debug")
 	} else {
@@ -128,6 +118,7 @@ func streamSession(c *cli.Context) error {
 	if c.Bool("join") {
 		return streamJoin(c, relayCfg)
 	}
+	fmt.Fprintln(os.Stdout, "Stream host: preparing to share your camera or audio.")
 	if c.Bool("broadcast") {
 		return streamBroadcast(c, relayCfg)
 	}
@@ -155,7 +146,7 @@ func prepareStreamCapture(c *cli.Context) (*media.LiveCapture, stream.Profile, e
 	if err != nil {
 		return nil, stream.Profile{}, err
 	}
-	profile := stream.Profile{Video: !c.Bool("audio-only"), Audio: (c.Bool("two-way") && !c.IsSet("mic")) || c.Bool("mic") || c.Bool("audio-only") || c.String("microphone") != ""}
+	profile := stream.Profile{Video: !c.Bool("audio-only"), Audio: c.Bool("mic") || c.Bool("audio-only") || c.String("microphone") != ""}
 	capture := media.Capture{FFmpeg: path, Camera: c.String("camera"), Microphone: c.String("microphone"), TestSource: c.Bool("test-source")}
 	if profile.Video && !capture.TestSource && capture.Camera == "" {
 		devices, e := media.Cameras()
@@ -196,10 +187,6 @@ func streamHost(c *cli.Context, relayCfg stream.RelayConfig) error {
 	if err != nil {
 		return err
 	}
-	joinMode := c.Command.Name
-	if c.Bool("two-way") && joinMode == "stream" {
-		joinMode += " --two-way"
-	}
 	confirmFn := func(ctx context.Context, _ stream.Profile) error {
 		if c.Bool("yes") {
 			return nil
@@ -225,9 +212,9 @@ func streamHost(c *cli.Context, relayCfg stream.RelayConfig) error {
 		}
 		fmt.Fprintf(os.Stdout, "Stream invitation: %s\nShare this privately.\n", code)
 		if relayCfg.Address != "" {
-			fmt.Fprintf(os.Stdout, "Viewer: croc --relay %s %s --no-local --join\n", relayAddr, joinMode)
+			fmt.Fprintf(os.Stdout, "Viewer: croc --relay %s stream --no-local --join\n", relayAddr)
 		} else {
-			fmt.Fprintf(os.Stdout, "Viewer: croc %s --no-local --join\n", joinMode)
+			fmt.Fprintln(os.Stdout, "Viewer: croc stream --no-local --join")
 		}
 		fmt.Fprintf(os.Stdout, "Private rendezvous: %s\nVideo H.264 / MPEG-TS; audio enabled: %t\n", relayAddr, profile.Audio)
 		opts := stream.Options{
@@ -247,7 +234,7 @@ func streamHost(c *cli.Context, relayCfg stream.RelayConfig) error {
 		return err
 	}
 	defer host.Close()
-	fmt.Fprintf(os.Stdout, "Stream invitation: %s\nShare this privately. Viewer: croc %s --join\n", host.Code, joinMode)
+	fmt.Fprintf(os.Stdout, "Stream invitation: %s\nShare this privately. Viewer: croc stream --join\n", host.Code)
 	fmt.Fprintf(os.Stdout, "TCP listener: %s\nVideo H.264 / MPEG-TS; audio enabled: %t\n", host.Address(), profile.Audio)
 	if !relayCfg.OnlyLocal {
 		if relayAddr, e := stream.ResolveRelayAddress(host.Code, relayCfg); e == nil {
@@ -258,7 +245,7 @@ func streamHost(c *cli.Context, relayCfg stream.RelayConfig) error {
 	addresses, _ := net.InterfaceAddrs()
 	for _, address := range addresses {
 		if network, ok := address.(*net.IPNet); ok && network.IP.To4() != nil && !network.IP.IsLoopback() && (net.ParseIP(listenIP).IsUnspecified() || network.IP.Equal(net.ParseIP(listenIP))) {
-			fmt.Fprintf(os.Stdout, "Direct connection: croc %s --join --connect %s\n", joinMode, net.JoinHostPort(network.IP.String(), port))
+			fmt.Fprintf(os.Stdout, "Direct connection: croc stream --join --connect %s\n", net.JoinHostPort(network.IP.String(), port))
 		}
 	}
 	discoveryCtx, cancelDiscovery := context.WithCancel(c.Context)
@@ -367,14 +354,6 @@ func streamJoin(c *cli.Context, relayCfg stream.RelayConfig) error {
 	if err != nil {
 		return err
 	}
-	var live *media.LiveCapture
-	var localProfile stream.Profile
-	if c.Bool("two-way") {
-		live, localProfile, err = prepareStreamCapture(c)
-		if err != nil {
-			return err
-		}
-	}
 	code := strings.TrimSpace(os.Getenv("CROC_SECRET"))
 	if code == "" {
 		code, err = streamLine(c.Context, "Stream invitation (hidden): ", true)
@@ -423,7 +402,6 @@ func streamJoin(c *cli.Context, relayCfg stream.RelayConfig) error {
 		return errors.New("invitation does not match the selected stream; select the correct sender")
 	}
 	opts := stream.Options{
-		Profile:   localProfile,
 		Relay:     relayCfg,
 		RelaySlot: c.Int("slot"),
 		Status:    func(s string) { fmt.Fprintln(os.Stdout, s) },
@@ -442,7 +420,7 @@ func streamJoin(c *cli.Context, relayCfg stream.RelayConfig) error {
 			return nil
 		},
 	}
-	return runStreamWithChat(c, opts, live, func(ctx context.Context, opts stream.Options) error {
+	return runStreamWithChat(c, opts, nil, func(ctx context.Context, opts stream.Options) error {
 		viewer := (media.Viewer{FFplay: path, Title: "Croc stream - video truc tiep"}).Play
 		if useRelay {
 			return stream.JoinRelay(ctx, code, opts, viewer)

@@ -27,10 +27,10 @@ func TestMediaRelayConfigShortCommands(t *testing.T) {
 	}{
 		{[]string{"chat"}, "127.0.0.1:9009", "media-password", false},
 		{[]string{"chat", "--join"}, "127.0.0.1:9009", "media-password", false},
-		{[]string{"call"}, "127.0.0.1:9009", "media-password", false},
+		{[]string{"stream"}, "127.0.0.1:9009", "media-password", false},
 		{[]string{"stream", "--join"}, "127.0.0.1:9009", "media-password", false},
 		{[]string{"--relay", "127.0.0.1:9011", "stream"}, "127.0.0.1:9011", models.DEFAULT_PASSPHRASE, false},
-		{[]string{"--local", "call"}, "", models.DEFAULT_PASSPHRASE, true},
+		{[]string{"--local", "stream"}, "", models.DEFAULT_PASSPHRASE, true},
 		{[]string{"stream", "--broadcast"}, "", models.DEFAULT_PASSPHRASE, true},
 	} {
 		app := newApp()
@@ -44,7 +44,7 @@ func TestMediaRelayConfigShortCommands(t *testing.T) {
 					}
 					return err
 				}
-			case "call", "stream":
+			case "stream":
 				cmd.Action = func(c *cli.Context) error {
 					cfg, err := streamRelayConfig(c)
 					if err != nil {
@@ -82,16 +82,16 @@ func TestMediaRelayBundledDefault(t *testing.T) {
 		args              []string
 		address, password string
 	}{
-		{[]string{"call"}, "relay.example:9009", "build-pass"},
+		{[]string{"stream"}, "relay.example:9009", "build-pass"},
 		{[]string{"stream", "--join"}, "relay.example:9009", "build-pass"},
 		{[]string{"chat"}, "relay.example:9009", "build-pass"},
-		{[]string{"--pass", "operator-pass", "call"}, "relay.example:9009", "operator-pass"},
+		{[]string{"--pass", "operator-pass", "stream"}, "relay.example:9009", "operator-pass"},
 		{[]string{"--relay", "other.example:9009", "chat"}, "other.example:9009", models.DEFAULT_PASSPHRASE},
 	} {
 		app := newApp()
 		for _, cmd := range app.Commands {
 			switch cmd.Name {
-			case "call", "stream", "chat":
+			case "stream", "chat":
 				cmd.Action = func(c *cli.Context) error {
 					settings, err := resolveMediaRelay(c, true)
 					if err == nil && (settings.Address != test.address || settings.Password != test.password) {

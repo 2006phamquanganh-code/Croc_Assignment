@@ -25,9 +25,6 @@ type Conversation struct {
 	pending        map[uint64]time.Time
 	err            error
 	controls       interface{ Command(string) (string, bool) }
-	duplex         *Duplex
-	returnOffer    chan []byte
-	returnReceived bool // Owned by the primary control reader.
 }
 
 type streamText struct {
@@ -40,7 +37,7 @@ const MaxChatText = MaxPayload - 9
 
 func NewConversation(ctx context.Context, controls interface{ Command(string) (string, bool) }) *Conversation {
 	ctx, cancel := context.WithCancel(ctx)
-	return &Conversation{ctx: ctx, cancel: cancel, events: make(chan chat.Event, 128), done: make(chan struct{}), out: make(chan streamText, 32), pending: make(map[uint64]time.Time), controls: controls, returnOffer: make(chan []byte, 1)}
+	return &Conversation{ctx: ctx, cancel: cancel, events: make(chan chat.Event, 128), done: make(chan struct{}), out: make(chan streamText, 32), pending: make(map[uint64]time.Time), controls: controls}
 }
 
 func (s *Conversation) Events() <-chan chat.Event { return s.events }
@@ -116,34 +113,17 @@ func (s *Conversation) SendText(text string) (uint64, error) {
 }
 
 func (s *Conversation) run(ctx context.Context, ctrl *controlChannel) error {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	ready := make(chan struct{})
-	var duplexDone chan error
-	if s.duplex != nil {
-		duplexDone = make(chan error, 1)
-		go func() { duplexDone <- s.runDuplex(ctx, ctrl, func() { close(ready) }) }()
-		defer func() { cancel(); <-duplexDone }()
-	} else {
-		close(ready)
-	}
+	s.mu.Lock()
+	s.active = true
+	s.mu.Unlock()
 	defer func() { s.mu.Lock(); s.active = false; s.mu.Unlock() }()
+	if err := s.emit(chat.Event{Type: chat.Connected}); err != nil {
+		return err
+	}
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {
 		select {
-		case err := <-duplexDone:
-			// Keep one result available for the deferred join.
-			duplexDone <- err
-			return err
-		case <-ready:
-			ready = nil
-			s.mu.Lock()
-			s.active = true
-			s.mu.Unlock()
-			if err := s.emit(chat.Event{Type: chat.Connected}); err != nil {
-				return err
-			}
 		case <-ctx.Done():
 			return ctx.Err()
 		case message := <-s.out:
@@ -173,17 +153,6 @@ func (s *Conversation) run(ctx context.Context, ctrl *controlChannel) error {
 }
 
 func (s *Conversation) receive(ctrl *controlChannel, kind byte, body []byte) error {
-	if kind == controlReturnStream {
-		if s.duplex == nil || !s.duplex.Host || s.returnReceived {
-			return errPacket
-		}
-		if _, err := parseReturnOffer(body, ctrl.relayAddress != ""); err != nil {
-			return err
-		}
-		s.returnReceived = true
-		s.returnOffer <- append([]byte(nil), body...)
-		return nil
-	}
 	if len(body) < 8 {
 		return errPacket
 	}

@@ -86,10 +86,10 @@ func newApp() *cli.App {
    Join an encrypted chat:
       croc chat --join
 
-   Stream camera/audio on a Linux LAN:
+   Start a camera/audio stream (Windows or Linux):
       croc stream
 
-   Watch a LAN stream:
+   Join a camera/audio stream:
       croc stream --join
 
    Share a terminal:
@@ -99,7 +99,6 @@ func newApp() *cli.App {
       CROC_SECRET=six-word-invitation croc ssh`
 	app.Commands = []*cli.Command{
 		streamCommand(),
-		callCommand(),
 		mediaRelayConfigCommand(),
 		{
 			Name:        "send",

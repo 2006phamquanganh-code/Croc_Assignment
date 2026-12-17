@@ -21,7 +21,7 @@ const (
 	controlFallbackTCPAck
 	controlText
 	controlTextAck
-	controlReturnStream
+	_ // Reserved for the former return-stream message. Keep later wire values stable.
 	controlPunchResult
 	controlFallbackUDPRelay
 )
@@ -32,8 +32,6 @@ type controlChannel struct {
 	mu                        sync.Mutex
 	readSequence              uint64
 	conversation              *Conversation
-	relayAddress              string
-	relayConfig               RelayConfig
 	// Active streaming owns graceful cancellation, sending STOP before TCP close.
 	disarmCancellation func() bool
 }
