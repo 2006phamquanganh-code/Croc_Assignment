@@ -299,6 +299,10 @@ does not make it Internet-accessible. No remote server has been provisioned.
 See the [Vietnamese LAN/relay demo guide](src/docs/CROC_CALL_DEMO.md) and
 [merge/change notes](src/docs/CROC_CALL_CHANGELOG.md).
 
+For the complete Vietnamese guide to calls, chat, encryption, NAT, private
+relays, and broadcasting to several viewers, see
+[Croc Media](src/docs/HUONG_DAN_CROC_MEDIA.md).
+
 ### Camera/audio streaming with concurrent terminal chat (Windows/Linux)
 
 Build this branch on both machines. Install `ffmpeg` on the sender and `ffplay`

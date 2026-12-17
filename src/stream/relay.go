@@ -12,7 +12,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/schollz/croc/v11/src/codephrase"
 	"github.com/schollz/croc/v11/src/comm"
 	"github.com/schollz/croc/v11/src/models"
 	"github.com/schollz/croc/v11/src/tcp"
@@ -106,7 +105,7 @@ func ServeRelay(ctx context.Context, code string, opts Options, publish Publishe
 	if publish == nil {
 		return errors.New("publisher is required")
 	}
-	components, err := codephrase.ParseStream(code)
+	components, err := relayStreamComponents(code, opts.RelaySlot)
 	if err != nil {
 		return err
 	}
@@ -126,7 +125,7 @@ func ServeRelay(ctx context.Context, code string, opts Options, publish Publishe
 	stopCtrl := context.AfterFunc(ctx, func() { ctrlComm.Close() })
 	defer stopCtrl()
 
-	c, keys, err := handshakeWithComm(ctx, ctrlComm, code, true)
+	c, keys, err := handshakeWithRoom(ctx, ctrlComm, components, true)
 	if err != nil {
 		return err
 	}
@@ -394,7 +393,7 @@ func JoinRelay(ctx context.Context, code string, opts Options, play Player) erro
 	if play == nil {
 		return errors.New("player is required")
 	}
-	components, err := codephrase.ParseStream(code)
+	components, err := relayStreamComponents(code, opts.RelaySlot)
 	if err != nil {
 		return err
 	}
@@ -414,7 +413,7 @@ func JoinRelay(ctx context.Context, code string, opts Options, play Player) erro
 	stopCtrl := context.AfterFunc(ctx, func() { ctrlComm.Close() })
 	defer stopCtrl()
 
-	c, keys, err := handshakeWithComm(ctx, ctrlComm, code, false)
+	c, keys, err := handshakeWithRoom(ctx, ctrlComm, components, false)
 	if err != nil {
 		return err
 	}

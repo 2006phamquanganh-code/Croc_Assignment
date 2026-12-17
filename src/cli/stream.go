@@ -21,7 +21,7 @@ import (
 )
 
 func streamCommand() *cli.Command {
-	return &cli.Command{Name: "stream", Usage: "stream camera/audio with simultaneous two-way terminal chat", Description: "One-way video/audio, two-way chat using the same invitation and authenticated stream control connection. Sender quality: 480p/720p/1080p. PAKE authentication and AES-256-GCM encryption; original LAN UDP and relay UDP/TCP fallback. Supports Linux and Windows. Install ffmpeg/ffplay first.", Action: streamSession, Flags: []cli.Flag{
+	return &cli.Command{Name: "stream", Usage: "stream camera/audio to one viewer or broadcast to several", Description: "Stream to one viewer with chat, or use --broadcast to stream to multiple viewers. Sender quality: 480p/720p/1080p. PAKE authentication and AES-256-GCM encryption. Supports Linux and Windows. Install ffmpeg/ffplay first.", Action: streamSession, Flags: []cli.Flag{
 		&cli.BoolFlag{Name: "join", Usage: "discover and watch a stream (LAN first, then TCP relay)"},
 		&cli.StringFlag{Name: "connect", Usage: "viewer: direct host IPv4:TCP-port if LAN discovery is blocked"},
 		&cli.StringFlag{Name: "listen", Value: "0.0.0.0:0", Usage: "sender: TCP listen address for LAN mode (UDP uses an ephemeral port)"},
@@ -30,11 +30,14 @@ func streamCommand() *cli.Command {
 		&cli.StringFlag{Name: "microphone", Usage: "sender: microphone source (PulseAudio on Linux or DirectShow name on Windows)"},
 		&cli.BoolFlag{Name: "audio-only", Usage: "sender: microphone only, without camera"},
 		&cli.BoolFlag{Name: "test-source", Usage: "sender: synthetic test video/tone; opens no camera or microphone"},
-		&cli.BoolFlag{Name: "no-local", Usage: "skip LAN discovery/UDP and stream directly over a single TCP relay"},
+		&cli.BoolFlag{Name: "no-local", Usage: "skip LAN and use the configured relay (UDP media with TCP fallback)"},
 		&cli.StringFlag{Name: "quality", Value: "480p", Usage: "sender: 480p, 720p (HD), or 1080p (Full HD)"},
 		&cli.BoolFlag{Name: "no-chat", Usage: "disable terminal chat (legacy stream-only mode)"},
 		&cli.BoolFlag{Name: "stdio", Hidden: true},
 		&cli.BoolFlag{Name: "two-way", Usage: "send and receive live camera/microphone with one invitation"},
+		&cli.BoolFlag{Name: "broadcast", Usage: "one presenter, multiple viewers; use on both presenter and viewers"},
+		&cli.IntFlag{Name: "viewers", Value: 4, Usage: "broadcast presenter: maximum concurrent viewers (2–8)"},
+		&cli.IntFlag{Name: "slot", Usage: "broadcast viewer: assigned slot number when joining via relay"},
 	}}
 }
 
@@ -47,6 +50,7 @@ func validateStreamOptions(c *cli.Context) error {
 		"camera": true, "mic": true, "microphone": true, "audio-only": true, "test-source": true,
 		"yes": true, "no-update-check": true, "quality": true, "no-chat": true, "stdio": true, "two-way": true,
 		"local": true, "no-local": true, "relay": true, "pass": true, "debug": true,
+		"broadcast": true, "viewers": true, "slot": true,
 	}
 	for _, name := range c.FlagNames() {
 		if c.IsSet(name) && !allowed[name] {
@@ -92,6 +96,9 @@ func validateStreamOptions(c *cli.Context) error {
 	if c.Bool("two-way") && c.Bool("no-chat") {
 		return errors.New("two-way video requires the shared chat/control session; remove --no-chat")
 	}
+	if err := validateBroadcastOptions(c); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -112,6 +119,9 @@ func streamSession(c *cli.Context) error {
 	}
 	if c.Bool("join") {
 		return streamJoin(c)
+	}
+	if c.Bool("broadcast") {
+		return streamBroadcast(c)
 	}
 	return streamHost(c)
 }
@@ -403,9 +413,10 @@ func streamJoin(c *cli.Context) error {
 		return errors.New("invitation does not match the selected stream; select the correct sender")
 	}
 	opts := stream.Options{
-		Profile: localProfile,
-		Relay:   relayCfg,
-		Status:  func(s string) { fmt.Fprintln(os.Stdout, s) },
+		Profile:   localProfile,
+		Relay:     relayCfg,
+		RelaySlot: c.Int("slot"),
+		Status:    func(s string) { fmt.Fprintln(os.Stdout, s) },
 		Confirm: func(ctx context.Context, p stream.Profile) error {
 			fmt.Fprintf(os.Stdout, "Sender offers video: %t, audio: %t (chat luong do nguoi gui chon).\n", p.Video, p.Audio)
 			if c.Bool("yes") {

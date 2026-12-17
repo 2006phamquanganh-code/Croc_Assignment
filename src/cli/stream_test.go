@@ -29,6 +29,12 @@ func TestStreamOptions(t *testing.T) {
 		{[]string{"croc", "--relay", "", "stream", "--no-local"}, false},
 		{[]string{"croc", "stream", "--no-local", "--join", "--connect", "127.0.0.1:1234"}, false},
 		{[]string{"croc", "stream", "secret-code"}, false},
+		{[]string{"croc", "stream", "--broadcast", "--viewers", "3"}, true},
+		{[]string{"croc", "stream", "--broadcast", "--viewers", "9"}, false},
+		{[]string{"croc", "stream", "--broadcast", "--two-way"}, false},
+		{[]string{"croc", "stream", "--broadcast", "--join", "--connect", "127.0.0.1:10011"}, true},
+		{[]string{"croc", "--relay", "localhost:9009", "stream", "--broadcast", "--no-local", "--join", "--slot", "2"}, true},
+		{[]string{"croc", "--relay", "localhost:9009", "stream", "--broadcast", "--no-local", "--join"}, false},
 	} {
 		app := newApp()
 		for _, cmd := range app.Commands {

@@ -26,11 +26,16 @@ func handshake(ctx context.Context, conn net.Conn, invitation string, host bool)
 }
 
 func handshakeWithComm(ctx context.Context, c *comm.Comm, invitation string, host bool) (*comm.Comm, channelKeys, error) {
-	var out channelKeys
 	components, err := codephrase.ParseStream(invitation)
 	if err != nil {
-		return nil, out, err
+		return nil, channelKeys{}, err
 	}
+	return handshakeWithRoom(ctx, c, components, host)
+}
+
+func handshakeWithRoom(ctx context.Context, c *comm.Comm, components codephrase.StreamComponents, host bool) (*comm.Comm, channelKeys, error) {
+	var out channelKeys
+	var err error
 	role := 0
 	if host {
 		role = 1

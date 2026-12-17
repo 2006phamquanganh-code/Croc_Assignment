@@ -39,6 +39,9 @@ type Options struct {
 	Status  func(string)
 	// Relay configures optional single-relay TCP fallback and relay-only mode.
 	Relay RelayConfig
+	// RelaySlot scopes a broadcast viewer's rendezvous and PAKE room. Zero
+	// retains the standard one-to-one relay protocol.
+	RelaySlot int
 }
 
 type Host struct {

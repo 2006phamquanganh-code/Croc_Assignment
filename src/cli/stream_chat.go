@@ -15,7 +15,7 @@ import (
 func runStreamWithChat(c *cli.Context, opts stream.Options, live *media.LiveCapture, work func(context.Context, stream.Options) error) error {
 	opts.MediaBytesPerSecond = 1250000 // Up to 8 Mbit/s video plus TS/audio overhead.
 	interactive := term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
-	if c.Bool("no-chat") || (!interactive && !c.Bool("stdio")) {
+	if c.Bool("broadcast") || c.Bool("no-chat") || (!interactive && !c.Bool("stdio")) {
 		return work(c.Context, opts)
 	}
 	ctx, cancel := context.WithCancel(c.Context)
