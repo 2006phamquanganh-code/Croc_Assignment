@@ -56,6 +56,7 @@ func RunUDPRelay(ctx context.Context, host, port string) error {
 // ServeUDPRelay serves UDP relay forwarding on an already-bound UDP socket
 // until ctx is canceled or the socket closes.
 func ServeUDPRelay(ctx context.Context, conn *net.UDPConn) error {
+	ctx, cancel := context.WithCancel(ctx)
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
@@ -86,6 +87,7 @@ func ServeUDPRelay(ctx context.Context, conn *net.UDPConn) error {
 		}
 	}()
 	defer func() {
+		cancel()
 		<-sweepDone
 	}()
 
@@ -99,11 +101,16 @@ func ServeUDPRelay(ctx context.Context, conn *net.UDPConn) error {
 			return err
 		}
 		// Match croc stream v1 UDP packets: version=1, kind in {1=Media, 2=Probe, 3=ProbeReply}.
-		if n < udpRelayMinDatagram || buf[0] != 1 || buf[1] < 1 || buf[1] > 3 {
+		rendezvous := isUDPRendezvous(buf[:n])
+		if !rendezvous && (n < udpRelayMinDatagram || buf[0] != 1 || buf[1] < 1 || buf[1] > 3) {
 			continue
 		}
 		var key udpSessionKey
-		copy(key[:], buf[2:18])
+		if rendezvous {
+			copy(key[:], buf[5:21])
+		} else {
+			copy(key[:], buf[2:18])
+		}
 
 		now := time.Now()
 		var target *net.UDPAddr
@@ -148,7 +155,9 @@ func ServeUDPRelay(ctx context.Context, conn *net.UDPConn) error {
 		}
 		mu.Unlock()
 
-		if target != nil {
+		if target != nil && rendezvous {
+			_, _ = conn.WriteToUDP(udpRendezvousReply(buf[:n], target), from)
+		} else if target != nil {
 			_, _ = conn.WriteToUDP(buf[:n], target)
 		}
 	}

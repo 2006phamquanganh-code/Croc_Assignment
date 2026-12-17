@@ -49,7 +49,7 @@ func validateBroadcastOptions(c *cli.Context) error {
 	return nil
 }
 
-func streamBroadcast(c *cli.Context) error {
+func streamBroadcast(c *cli.Context, relayCfg stream.RelayConfig) error {
 	live, profile, err := prepareStreamCapture(c)
 	if err != nil {
 		return err
@@ -57,7 +57,7 @@ func streamBroadcast(c *cli.Context) error {
 	ctx, cancel := context.WithCancel(c.Context)
 	defer cancel()
 	opts := stream.Options{
-		Profile: profile, Relay: streamRelayConfig(c), MediaBytesPerSecond: 1250000,
+		Profile: profile, Relay: relayCfg, MediaBytesPerSecond: 1250000,
 		Status: func(text string) { fmt.Fprintf(os.Stdout, "\r\n%s\r\n", safeStreamLabel(text)) },
 	}
 	limit := c.Int("viewers")

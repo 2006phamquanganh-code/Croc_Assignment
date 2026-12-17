@@ -2,7 +2,8 @@ package stream
 
 // Protocol v1 notes
 //
-// Discovery: IPv4 multicast 239.255.77.77:10010, TTL 1. A 56-byte query is
+// Discovery: IPv4 broadcast first, then multicast to 239.255.77.77:10010,
+// TTL 1. A 56-byte query is
 // {'C','S',1,0}, a 16-byte random query token, then zeros. Unicast responses
 // use type 1, echo the token, and carry a 32-byte room ID, uint16 TCP port,
 // and two zero reserved bytes. Responses are hints, never authentication.
@@ -79,7 +80,11 @@ package stream
 // reconnection is added. This extension has no independent security audit.
 //
 // Relay policy after mquan eb627c57: without an explicit relay, LAN only.
-// No automatic public relay selection. The server in tcp/udp_relay.go pairs
-// UDP endpoints by the 16-byte session ID and forwards opaque datagrams;
-// endpoint AEAD validates the actual media. Control/chat and fallback media
-// retain TCP relay framing. UDP failure falls back only to that same relay.
+// The server in tcp/udp_relay.go pairs UDP endpoints by the 16-byte session
+// ID and forwards opaque datagrams. After authenticated capability negotiation
+// on control, the same private relay reports observed UDP endpoints in a
+// transaction-bound response. The endpoints must agree over TCP that direct
+// AEAD probes succeeded. This selects direct UDP for media; signaling and
+// chat retain TCP relay framing. Media falls back to private UDP relay, then
+// TCP relay, with the same keys and packet sequence. Older peers can skip
+// punch negotiation and an older relay can still forward UDP/TCP media.

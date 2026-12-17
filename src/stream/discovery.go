@@ -63,7 +63,9 @@ func Advertise(ctx context.Context, address, room string) error {
 		return fmt.Errorf("invalid stream room")
 	}
 	group := &net.UDPAddr{IP: net.ParseIP(discoveryGroup), Port: DiscoveryPort}
-	conn, err := net.ListenMulticastUDP("udp4", nil, group)
+	// A socket bound only to the multicast address can miss IPv4 broadcast
+	// on Linux. Listen on all IPv4 addresses, then join the multicast group.
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: DiscoveryPort})
 	if err != nil {
 		return err
 	}
@@ -145,6 +147,12 @@ func subnetBroadcastAddrs(port int) []*net.UDPAddr {
 // Discover performs a finite search, sending on every multicast-capable IPv4
 // interface, subnet broadcast, and loopback. Responses remain untrusted until PAKE.
 func Discover(ctx context.Context, duration time.Duration) ([]Candidate, error) {
+	return DiscoverRoom(ctx, duration, "")
+}
+
+// DiscoverRoom waits for the requested invitation's room. An unrelated LAN
+// advertisement must not prevent the client from trying the private relay.
+func DiscoverRoom(ctx context.Context, duration time.Duration, room string) ([]Candidate, error) {
 	ctx, cancel := context.WithTimeout(ctx, duration)
 	defer cancel()
 	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero})
@@ -165,21 +173,24 @@ func Discover(ctx context.Context, duration time.Duration) ([]Candidate, error) 
 	group := &net.UDPAddr{IP: net.ParseIP(discoveryGroup), Port: DiscoveryPort}
 	loopback := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: DiscoveryPort}
 	broadcasts := subnetBroadcastAddrs(DiscoveryPort)
+	interfaces := discoveryInterfaces()
 	found := map[string]Candidate{}
 	buf := make([]byte, discoverySize+1)
-	for ctx.Err() == nil {
-		// Probe loopback and IPv4 subnet broadcasts in addition to multicast so
-		// Windows laptops on Wi-Fi discover each other even if multicast is filtered.
+	for first := true; ctx.Err() == nil; first = false {
 		_, _ = conn.WriteToUDP(query, loopback)
 		for _, bcast := range broadcasts {
 			_, _ = conn.WriteToUDP(query, bcast)
 		}
-		for _, i := range discoveryInterfaces() {
-			if pc.SetMulticastInterface(&i) == nil {
-				_, _ = conn.WriteToUDP(query, group)
+		wait := 250 * time.Millisecond
+		if !first {
+			wait = 400 * time.Millisecond
+			for _, i := range interfaces {
+				if pc.SetMulticastInterface(&i) == nil {
+					_, _ = conn.WriteToUDP(query, group)
+				}
 			}
 		}
-		until := time.Now().Add(400 * time.Millisecond)
+		until := time.Now().Add(wait)
 		_ = conn.SetReadDeadline(until)
 		for {
 			n, from, e := conn.ReadFromUDP(buf)
@@ -200,6 +211,9 @@ func Discover(ctx context.Context, duration time.Duration) ([]Candidate, error) 
 				continue
 			}
 			candidate := Candidate{Address: net.JoinHostPort(from.IP.String(), strconv.Itoa(int(port))), Room: hex.EncodeToString(buf[20:52])}
+			if room != "" && candidate.Room != room {
+				continue
+			}
 			if len(found) < 64 {
 				found[candidate.Address+candidate.Room] = candidate
 			}

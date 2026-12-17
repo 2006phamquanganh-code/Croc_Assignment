@@ -55,13 +55,12 @@ def free_port():
         return reserve.getsockname()[1]
 
 
-def exercise(binary, relay_mode, duplex=False, public=False, relay_address=None, require_udp=False):
+def exercise(binary, relay_mode, duplex=False, require_udp=False, require_punch=False):
     env = os.environ.copy()
-    env.pop("CROC_SECRET", None)
+    for name in ["CROC_SECRET", "CROC_RELAY", "CROC_PASS"]:
+        env.pop(name, None)
     env.update(SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy")
     base = [str(binary), "--no-update-check", "--yes"]
-    if public and relay_address:
-        base += ["--relay", relay_address]
     children = []
     transport_peers = []
     try:
@@ -79,16 +78,24 @@ def exercise(binary, relay_mode, duplex=False, public=False, relay_address=None,
                         raise RuntimeError("relay did not start")
                     time.sleep(.1)
             base += ["--relay", f"127.0.0.1:{port}", "--pass", "stream-chat-test"]
-        elif not public:
+        else:
             base += ["--local"]
-        mode = ["--no-local"] if relay_mode or public else ["--listen", "127.0.0.1:0"]
+        relay_flags = ["--no-local"]
+        if relay_mode and require_udp:
+            relay_flags.append("--no-nat-punch")
+        # With a loopback-only listener the invite has no LAN advertisement.
+        # This exercises automatic relay rendezvous after an empty LAN search.
+        mode = relay_flags if relay_mode and not require_punch else ["--listen", "127.0.0.1:0"]
         command = "call" if duplex else "stream"
-        initial_quality = "480p" if public else "720p"
+        initial_quality = "720p"
         host = launch(base + [command, "--stdio", "--test-source", "--mic", "--quality", initial_quality] + mode, env)
         children.append(host)
         transport_peers.append(("A", host))
         invitation = wait(host, r"Stream invitation: ([a-z-]+)")[1]
-        destination = ["--no-local"] if relay_mode or public else ["--connect", wait(host, r"TCP listener: (127\.0\.0\.1:\d+)")[1]]
+        if relay_mode:
+            destination = [] if require_punch else relay_flags
+        else:
+            destination = ["--connect", wait(host, r"TCP listener: (127\.0\.0\.1:\d+)")[1]]
         local_capture = ["--test-source", "--quality", initial_quality] if duplex else []
         viewer = launch(base + [command, "--join", "--stdio"] + local_capture + destination, dict(env, CROC_SECRET=invitation))
         children.append(viewer)
@@ -101,7 +108,7 @@ def exercise(binary, relay_mode, duplex=False, public=False, relay_address=None,
         send(viewer, "Video vẫn chạy trong lúc chat 👋")
         wait(host, "Peer: Video vẫn chạy trong lúc chat 👋")
         wait(viewer, "received by peer")
-        for quality in (["480p"] if public else ["480p", "1080p", "720p"]):
+        for quality in ["480p", "1080p", "720p"]:
             send(host, "/quality " + quality)
             wait(host, "Dang ap dung: .*Chat luong: " + quality)
             time.sleep(2)
@@ -127,21 +134,22 @@ def exercise(binary, relay_mode, duplex=False, public=False, relay_address=None,
         for child in [host, viewer]:
             if child[0].wait(timeout=10) != 0:
                 raise RuntimeError(f"unclean shutdown: {child[2][-12:]}")
-        if relay_mode and require_udp:
+        if relay_mode and (require_udp or require_punch):
             for tag, child in transport_peers:
                 history = "\n".join(child[2])
                 if "UDP relay unavailable" in history or "Streaming via TCP relay" in history or "Receiving stream via TCP relay" in history:
                     raise RuntimeError(f"{tag} unexpectedly fell back to TCP")
-                required = ["Streaming via UDP relay", "Receiving stream via UDP relay"] if duplex else ["Streaming via UDP relay" if tag == "A" else "Receiving stream via UDP relay"]
+                transport = "direct UDP (NAT hole punching)" if require_punch else "UDP relay"
+                required = [f"Streaming via {transport}", f"Receiving stream via {transport}"] if duplex else [f"Streaming via {transport}" if tag == "A" else f"Receiving stream via {transport}"]
                 if not all(pattern in history for pattern in required):
-                    raise RuntimeError(f"{tag} did not confirm UDP relay media")
-        print(f"PASS {'duplex' if duplex else 'one-way'} {'public relay (480p)' if public else 'local relay' if relay_mode else 'direct'}: real FFmpeg/ffplay, concurrent Unicode chat/ACK, quality controls, continued chat and graceful close.", flush=True)
+                    raise RuntimeError(f"{tag} did not confirm {transport}")
+        print(f"PASS {'duplex' if duplex else 'one-way'} {'private relay rendezvous' if relay_mode else 'LAN'}: real FFmpeg/ffplay, concurrent Unicode chat/ACK, quality controls, continued chat and graceful close.", flush=True)
     finally:
-        if public or relay_mode:
+        if relay_mode:
             for tag, child in transport_peers:
                 for line in child[2]:
                     clean = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", line).strip()
-                    if re.search(r"Mode: Relay|Connecting to relay|UDP relay unavailable|Streaming via (UDP|TCP) relay|Receiving stream via (UDP|TCP) relay|Switched to TCP relay", clean):
+                    if re.search(r"Mode: Relay|Connecting to relay|NAT hole punching|UDP relay unavailable|Streaming via (UDP|TCP) relay|Receiving stream via (UDP|TCP) relay|Switched to TCP relay", clean):
                         print(f"TRANSPORT {tag}: {clean}", flush=True)
         for child in reversed(children):
             if child[0].poll() is None:
@@ -163,13 +171,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--duplex", action="store_true")
-    parser.add_argument("--public", action="store_true", help="opt-in public-relay test at 480p; synthetic data only")
-    parser.add_argument("--relay-address", help="public-relay address to test explicitly; requires --public")
-    parser.add_argument("--require-udp", action="store_true", help="require local relay media to use UDP in all requested directions")
+    transport = parser.add_mutually_exclusive_group()
+    transport.add_argument("--require-udp", action="store_true", help="require UDP through the private relay")
+    transport.add_argument("--require-punch", action="store_true", help="require direct UDP after private relay rendezvous")
     args = parser.parse_args()
-    if args.relay_address and not args.public:
-        parser.error("--relay-address requires --public")
-    if args.public and not args.relay_address:
-        parser.error("--public requires an explicit --relay-address; automatic public relays are disabled")
-    for relay_mode in ([False] if args.public else [False, True]):
-        exercise(args.binary.resolve(), relay_mode, args.duplex, args.public, args.relay_address, args.require_udp)
+    for relay_mode in [False, True]:
+        exercise(args.binary.resolve(), relay_mode, args.duplex, args.require_udp, args.require_punch)

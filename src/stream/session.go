@@ -206,7 +206,12 @@ func (s *activeMediaSink) sendMedia(body []byte, limiter *rate.Limiter, ctx cont
 	if udpConn == nil {
 		return errors.New("no active media transport")
 	}
-	return sendUDP(udpConn, remote, packet)
+	// Transient UDP write failures are packet loss. Keep the control session
+	// alive so the receiver can request a transport change if media stalls.
+	if err = sendUDP(udpConn, remote, packet); err != nil {
+		return ctx.Err()
+	}
+	return nil
 }
 
 func (s *activeMediaSink) sendProbeReply(challenge []byte) error {
@@ -220,6 +225,18 @@ func (s *activeMediaSink) sendProbeReply(challenge []byte) error {
 		return err
 	}
 	return sendUDP(s.udp, s.remote, packet)
+}
+
+func (s *activeMediaSink) useUDPRelay(addr *net.UDPAddr) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.remote = addr
+}
+
+func (s *activeMediaSink) acceptsUDP(addr *net.UDPAddr) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.udp != nil && sameAddress(s.remote, addr)
 }
 
 func (s *activeMediaSink) switchToTCP(c *comm.Comm) {
@@ -753,7 +770,7 @@ func runActive(ctx context.Context, ctrl *controlChannel, mediaCloser io.Closer,
 				if len(body) != 8 {
 					return errPacket
 				}
-			case controlFallbackTCP, controlFallbackTCPAck:
+			case controlFallbackTCP, controlFallbackTCPAck, controlFallbackUDPRelay:
 				if onFallback == nil {
 					return errors.New("unexpected fallback control message")
 				}

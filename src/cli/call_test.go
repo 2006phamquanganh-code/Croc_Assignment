@@ -7,6 +7,8 @@ import (
 )
 
 func TestCallOptions(t *testing.T) {
+	t.Setenv("CROC_CONFIG_DIR", t.TempDir())
+	setTestBundledRelay(t, "", "")
 	for _, tc := range []struct {
 		args  []string
 		valid bool
@@ -27,7 +29,11 @@ func TestCallOptions(t *testing.T) {
 					if !c.Bool("two-way") || !c.Bool("mic") {
 						t.Fatal("call must default to two-way video and microphone")
 					}
-					return validateStreamOptions(c)
+					cfg, err := streamRelayConfig(c)
+					if err != nil {
+						return err
+					}
+					return validateStreamOptions(c, cfg)
 				}
 			}
 		}
@@ -44,10 +50,13 @@ func TestCallPrivateRelayEnvironment(t *testing.T) {
 	for _, cmd := range app.Commands {
 		if cmd.Name == "call" {
 			cmd.Action = func(c *cli.Context) error {
-				if err := validateStreamOptions(c); err != nil {
+				cfg, err := streamRelayConfig(c)
+				if err != nil {
 					return err
 				}
-				cfg := streamRelayConfig(c)
+				if err := validateStreamOptions(c, cfg); err != nil {
+					return err
+				}
 				if cfg.Address != "127.0.0.1:9009" || cfg.Password != "test-private-relay" || cfg.OnlyLocal || !cfg.DisableLocal {
 					t.Fatal("relay environment was not applied", cfg.Address)
 				}

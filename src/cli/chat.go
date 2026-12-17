@@ -44,13 +44,11 @@ func chatSession(c *cli.Context) error {
 	}
 	comm.Socks5Proxy = c.String("socks5")
 	comm.HttpProxy = c.String("connect")
-	cfg := chat.Config{RelayPassword: determinePass(c)}
-	if c.IsSet("relay") {
-		cfg.RelayAddress = strings.TrimSpace(c.String("relay"))
+	settings, err := resolveMediaRelay(c, true)
+	if err != nil {
+		return err
 	}
-	if c.IsSet("relay6") {
-		cfg.RelayAddress = strings.TrimSpace(c.String("relay6"))
-	}
+	cfg := chat.Config{RelayAddress: settings.Address, RelayPassword: settings.Password}
 	if (c.IsSet("relay") || c.IsSet("relay6")) && cfg.RelayAddress == "" {
 		return errors.New("chat relay address must not be empty")
 	}
@@ -133,8 +131,12 @@ func chatSession(c *cli.Context) error {
 	}
 	defer func() { s.Close(); s.Wait() }()
 	if secret == "" {
-		fmt.Fprintf(os.Stdout, "Chat invitation: %s\r\nRelay: %s\r\nShare the invitation privately. Join with: croc --relay %s chat --join\r\n", s.Code(), safeChatText(s.RelayAddress()), safeChatText(s.RelayAddress()))
-		fmt.Fprint(os.Stdout, "Use the same --pass setting on the joining client if the relay requires one.\r\n")
+		address := safeChatText(s.RelayAddress())
+		fmt.Fprintf(os.Stdout, "Chat invitation: %s\r\nRelay: %s\r\nShare the invitation privately. Join with: croc chat --join\r\n", s.Code(), address)
+		if settings.Address != strings.TrimSpace(bundledMediaRelayAddress) || c.IsSet("relay") || c.IsSet("relay6") || c.IsSet("pass") {
+			fmt.Fprintf(os.Stdout, "With different relay settings, join with: croc --relay %s chat --join\r\n", address)
+			fmt.Fprint(os.Stdout, "Use the same --pass setting on the joining client if the relay requires one.\r\n")
+		}
 	}
 	fmt.Fprint(os.Stdout, "Waiting for authentication. Ctrl+C exits.\r\n")
 	return runChatUI(ctx, s, input, os.Stdout)

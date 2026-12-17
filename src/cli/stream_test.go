@@ -6,6 +6,8 @@ import (
 )
 
 func TestStreamOptions(t *testing.T) {
+	t.Setenv("CROC_CONFIG_DIR", t.TempDir())
+	setTestBundledRelay(t, "", "")
 	for _, tc := range []struct {
 		args []string
 		ok   bool
@@ -39,7 +41,13 @@ func TestStreamOptions(t *testing.T) {
 		app := newApp()
 		for _, cmd := range app.Commands {
 			if cmd.Name == "stream" {
-				cmd.Action = func(c *cli.Context) error { return validateStreamOptions(c) }
+				cmd.Action = func(c *cli.Context) error {
+					cfg, err := streamRelayConfig(c)
+					if err != nil {
+						return err
+					}
+					return validateStreamOptions(c, cfg)
+				}
 			}
 		}
 		err := app.Run(tc.args)

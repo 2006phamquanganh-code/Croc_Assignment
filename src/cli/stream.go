@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -30,7 +31,8 @@ func streamCommand() *cli.Command {
 		&cli.StringFlag{Name: "microphone", Usage: "sender: microphone source (PulseAudio on Linux or DirectShow name on Windows)"},
 		&cli.BoolFlag{Name: "audio-only", Usage: "sender: microphone only, without camera"},
 		&cli.BoolFlag{Name: "test-source", Usage: "sender: synthetic test video/tone; opens no camera or microphone"},
-		&cli.BoolFlag{Name: "no-local", Usage: "skip LAN and use the configured relay (UDP media with TCP fallback)"},
+		&cli.BoolFlag{Name: "no-local", Usage: "skip LAN discovery and use the configured relay for rendezvous"},
+		&cli.BoolFlag{Name: "no-nat-punch", Usage: "skip direct UDP punching after rendezvous; use UDP then TCP through the configured relay"},
 		&cli.StringFlag{Name: "quality", Value: "480p", Usage: "sender: 480p, 720p (HD), or 1080p (Full HD)"},
 		&cli.BoolFlag{Name: "no-chat", Usage: "disable terminal chat (legacy stream-only mode)"},
 		&cli.BoolFlag{Name: "stdio", Hidden: true},
@@ -41,7 +43,7 @@ func streamCommand() *cli.Command {
 	}}
 }
 
-func validateStreamOptions(c *cli.Context) error {
+func validateStreamOptions(c *cli.Context, relayCfg stream.RelayConfig) error {
 	if c.Args().Present() {
 		return errors.New("use stream --join and enter the invitation at the prompt, or set CROC_SECRET")
 	}
@@ -49,7 +51,7 @@ func validateStreamOptions(c *cli.Context) error {
 		"join": true, "connect": true, "listen": true,
 		"camera": true, "mic": true, "microphone": true, "audio-only": true, "test-source": true,
 		"yes": true, "no-update-check": true, "quality": true, "no-chat": true, "stdio": true, "two-way": true,
-		"local": true, "no-local": true, "relay": true, "pass": true, "debug": true,
+		"local": true, "no-local": true, "no-nat-punch": true, "relay": true, "pass": true, "debug": true,
 		"broadcast": true, "viewers": true, "slot": true,
 	}
 	for _, name := range c.FlagNames() {
@@ -75,11 +77,13 @@ func validateStreamOptions(c *cli.Context) error {
 	if c.Bool("local") && c.IsSet("relay") {
 		return errors.New("--local cannot be combined with --relay")
 	}
-	if c.IsSet("relay") && strings.TrimSpace(c.String("relay")) == "" {
-		return errors.New("--relay must name a relay host:port")
+	if c.IsSet("relay") || relayCfg.Address != "" {
+		if _, err := stream.ResolveRelayAddress("", relayCfg); err != nil {
+			return err
+		}
 	}
-	if c.Bool("no-local") && !c.IsSet("relay") {
-		return errors.New("--no-local requires --relay <host:port> (public relays are not used for streaming)")
+	if c.Bool("no-local") && relayCfg.Address == "" {
+		return errors.New("--no-local requires a saved private relay or --relay <host:port>")
 	}
 	if c.Bool("no-local") && c.IsSet("connect") {
 		return errors.New("--no-local cannot be combined with --connect")
@@ -103,7 +107,11 @@ func validateStreamOptions(c *cli.Context) error {
 }
 
 func streamSession(c *cli.Context) error {
-	if err := validateStreamOptions(c); err != nil {
+	relayCfg, err := streamRelayConfig(c)
+	if err != nil {
+		return err
+	}
+	if err := validateStreamOptions(c, relayCfg); err != nil {
 		return err
 	}
 	if runtime.GOOS != "linux" && runtime.GOOS != "windows" {
@@ -118,26 +126,28 @@ func streamSession(c *cli.Context) error {
 		log.SetLevel("info")
 	}
 	if c.Bool("join") {
-		return streamJoin(c)
+		return streamJoin(c, relayCfg)
 	}
 	if c.Bool("broadcast") {
-		return streamBroadcast(c)
+		return streamBroadcast(c, relayCfg)
 	}
-	return streamHost(c)
+	return streamHost(c, relayCfg)
 }
 
-func streamRelayConfig(c *cli.Context) stream.RelayConfig {
-	addr := ""
-	if c.IsSet("relay") {
-		addr = strings.TrimSpace(c.String("relay"))
+func streamRelayConfig(c *cli.Context) (stream.RelayConfig, error) {
+	useSaved := !c.Bool("local") && (!c.Bool("broadcast") || c.Bool("no-local"))
+	settings, err := resolveMediaRelay(c, useSaved)
+	if err != nil {
+		return stream.RelayConfig{}, err
 	}
 	return stream.RelayConfig{
-		Address:        addr,
-		Password:       determinePass(c),
-		OnlyLocal:      c.Bool("local") || addr == "",
+		Address:        settings.Address,
+		Password:       settings.Password,
+		OnlyLocal:      c.Bool("local") || settings.Address == "",
 		DisableLocal:   c.Bool("no-local"),
-		EnableFallback: !c.Bool("local") && addr != "",
-	}
+		EnableFallback: !c.Bool("local") && settings.Address != "",
+		SkipNATPunch:   c.Bool("no-nat-punch"),
+	}, nil
 }
 
 func prepareStreamCapture(c *cli.Context) (*media.LiveCapture, stream.Profile, error) {
@@ -181,12 +191,11 @@ func prepareStreamCapture(c *cli.Context) (*media.LiveCapture, stream.Profile, e
 	return media.NewLiveCapture(capture), profile, nil
 }
 
-func streamHost(c *cli.Context) error {
+func streamHost(c *cli.Context, relayCfg stream.RelayConfig) error {
 	live, profile, err := prepareStreamCapture(c)
 	if err != nil {
 		return err
 	}
-	relayCfg := streamRelayConfig(c)
 	joinMode := c.Command.Name
 	if c.Bool("two-way") && joinMode == "stream" {
 		joinMode += " --two-way"
@@ -220,7 +229,7 @@ func streamHost(c *cli.Context) error {
 		} else {
 			fmt.Fprintf(os.Stdout, "Viewer: croc %s --no-local --join\n", joinMode)
 		}
-		fmt.Fprintf(os.Stdout, "Mode: Relay (%s — prefers UDP relay, falls back to TCP relay)\nVideo H.264 / MPEG-TS; audio enabled: %t\n", relayAddr, profile.Audio)
+		fmt.Fprintf(os.Stdout, "Private rendezvous: %s\nVideo H.264 / MPEG-TS; audio enabled: %t\n", relayAddr, profile.Audio)
 		opts := stream.Options{
 			Profile: profile,
 			Relay:   relayCfg,
@@ -242,7 +251,7 @@ func streamHost(c *cli.Context) error {
 	fmt.Fprintf(os.Stdout, "TCP listener: %s\nVideo H.264 / MPEG-TS; audio enabled: %t\n", host.Address(), profile.Audio)
 	if !relayCfg.OnlyLocal {
 		if relayAddr, e := stream.ResolveRelayAddress(host.Code, relayCfg); e == nil {
-			fmt.Fprintf(os.Stdout, "TCP relay fallback: %s (auto LAN UDP -> TCP relay)\n", relayAddr)
+			fmt.Fprintf(os.Stdout, "Private relay: %s (LAN discovery, direct UDP, UDP relay, TCP relay)\n", relayAddr)
 		}
 	}
 	listenIP, port, _ := net.SplitHostPort(host.Address())
@@ -303,55 +312,57 @@ func serveLANOrRelay(ctx context.Context, host *stream.Host, opts stream.Options
 	defer cancelLAN()
 	defer cancelRelay()
 
+	const (
+		lan int32 = iota + 1
+		relay
+	)
 	type outcome struct {
-		source string
+		source int32
 		err    error
 	}
 	results := make(chan outcome, 2)
-
-	lanOpts := opts
-	lanOpts.Status = func(s string) {
-		if strings.HasPrefix(s, "Authenticated") {
-			cancelRelay()
+	var selected atomic.Int32
+	withClaim := func(source int32, cancelOther context.CancelFunc) stream.Options {
+		route := opts
+		route.Confirm = func(ctx context.Context, profile stream.Profile) error {
+			// Claim only after transport setup. A failed LAN UDP check must
+			// leave the rendezvous available for the viewer's next attempt.
+			if ctx.Err() != nil || !selected.CompareAndSwap(0, source) {
+				return context.Canceled
+			}
+			cancelOther()
+			if opts.Confirm != nil {
+				return opts.Confirm(ctx, profile)
+			}
+			return nil
 		}
-		if opts.Status != nil {
-			opts.Status(s)
-		}
-	}
-	relayOpts := opts
-	relayOpts.Status = func(s string) {
-		if strings.HasPrefix(s, "Authenticated") {
-			cancelLAN()
-		}
-		if opts.Status != nil {
-			opts.Status(s)
-		}
+		return route
 	}
 
-	go func() { results <- outcome{"lan", host.Serve(lanCtx, lanOpts, publish)} }()
-	go func() { results <- outcome{"relay", stream.ServeRelay(relayCtx, host.Code, relayOpts, publish)} }()
+	go func() { results <- outcome{lan, host.Serve(lanCtx, withClaim(lan, cancelRelay), publish)} }()
+	go func() {
+		results <- outcome{relay, stream.ServeRelay(relayCtx, host.Code, withClaim(relay, cancelLAN), publish)}
+	}()
 
 	first := <-results
-	if first.source == "lan" {
-		if lanCtx.Err() == nil && ctx.Err() == nil && first.err != nil {
-			second := <-results
-			return second.err
-		}
-		cancelRelay()
+	if selected.Load() == first.source {
 		<-results
 		return first.err
 	}
-	if relayCtx.Err() == nil && ctx.Err() == nil && first.err != nil {
-		fmt.Fprintf(os.Stderr, "TCP relay standby unavailable (LAN UDP still active): %v\n", first.err)
-		second := <-results
+	if first.source == relay && selected.Load() == 0 && ctx.Err() == nil && first.err != nil {
+		fmt.Fprintf(os.Stderr, "Private relay unavailable; still listening on LAN: %v\n", first.err)
+	}
+	second := <-results
+	if selected.Load() == second.source {
 		return second.err
 	}
-	cancelLAN()
-	<-results
-	return first.err
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return errors.Join(first.err, second.err)
 }
 
-func streamJoin(c *cli.Context) error {
+func streamJoin(c *cli.Context, relayCfg stream.RelayConfig) error {
 	path, err := media.FindTool("ffplay")
 	if err != nil {
 		return err
@@ -364,14 +375,24 @@ func streamJoin(c *cli.Context) error {
 			return err
 		}
 	}
-	relayCfg := streamRelayConfig(c)
+	code := strings.TrimSpace(os.Getenv("CROC_SECRET"))
+	if code == "" {
+		code, err = streamLine(c.Context, "Stream invitation (hidden): ", true)
+		if err != nil {
+			return err
+		}
+	}
+	components, err := codephrase.ParseStream(code)
+	if err != nil {
+		return err
+	}
 	address := c.String("connect")
 	var advertisedRoom string
 	useRelay := relayCfg.DisableLocal
 
 	if !useRelay && address == "" {
 		fmt.Fprintln(os.Stdout, "Searching for streams on LAN…")
-		found, e := stream.Discover(c.Context, 2*time.Second)
+		found, e := stream.DiscoverRoom(c.Context, 2*time.Second, components.RoomName)
 		if e != nil && relayCfg.OnlyLocal {
 			return e
 		}
@@ -382,7 +403,7 @@ func streamJoin(c *cli.Context) error {
 			if relayCfg.Address == "" || relayCfg.OnlyLocal {
 				return errors.New("no LAN stream found; check the sender/firewall, use --connect IPv4:port, or pass --relay <host:9009>")
 			}
-			fmt.Fprintf(os.Stdout, "No LAN stream found; connecting via relay %s (prefers UDP relay).\n", relayCfg.Address)
+			fmt.Fprintf(os.Stdout, "No LAN stream found; using %s for private relay rendezvous.\n", relayCfg.Address)
 			useRelay = true
 		} else {
 			for i, candidate := range found {
@@ -397,17 +418,6 @@ func streamJoin(c *cli.Context) error {
 			}
 			address, advertisedRoom = found[index].Address, found[index].Room
 		}
-	}
-	code := strings.TrimSpace(os.Getenv("CROC_SECRET"))
-	if code == "" {
-		code, err = streamLine(c.Context, "Stream invitation (hidden): ", true)
-		if err != nil {
-			return err
-		}
-	}
-	components, err := codephrase.ParseStream(code)
-	if err != nil {
-		return err
 	}
 	if advertisedRoom != "" && components.RoomName != advertisedRoom {
 		return errors.New("invitation does not match the selected stream; select the correct sender")

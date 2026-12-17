@@ -100,6 +100,7 @@ func newApp() *cli.App {
 	app.Commands = []*cli.Command{
 		streamCommand(),
 		callCommand(),
+		mediaRelayConfigCommand(),
 		{
 			Name:        "send",
 			Usage:       "send file(s), or folder (see options with croc send -h)",

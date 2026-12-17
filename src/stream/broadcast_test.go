@@ -51,7 +51,7 @@ func TestBroadcastSharesCaptureAndSurvivesViewerLeaving(t *testing.T) {
 			} else {
 				addr, pass, stopUDP := startTestUDPAndTCPRelay(t)
 				defer stopUDP()
-				opts.Relay = RelayConfig{Address: addr, Password: pass, DisableLocal: true}
+				opts.Relay = RelayConfig{Address: addr, Password: pass, DisableLocal: true, SkipNATPunch: true}
 				var err error
 				code, err = codephrase.GenerateStream()
 				if err != nil {

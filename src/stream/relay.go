@@ -8,12 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/schollz/croc/v11/src/comm"
 	"github.com/schollz/croc/v11/src/models"
+	"github.com/schollz/croc/v11/src/publicrelay"
 	"github.com/schollz/croc/v11/src/tcp"
 	"golang.org/x/time/rate"
 )
@@ -28,6 +30,7 @@ type RelayConfig struct {
 	UDPIdleTimeout   time.Duration
 	UDPRetryWindow   time.Duration
 	UDPStartupWindow time.Duration
+	SkipNATPunch     bool
 }
 
 func (r RelayConfig) password() string {
@@ -71,6 +74,17 @@ func ResolveRelayAddress(_ string, cfg RelayConfig) (string, error) {
 	if cfg.Address == "" {
 		return "", errors.New("stream relay requires --relay <host:port> (public relays are not used for streaming)")
 	}
+	host, port, err := net.SplitHostPort(cfg.Address)
+	if err != nil || host == "" || port == "" {
+		return "", errors.New("stream relay requires an explicit host:port")
+	}
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	for _, public := range append(publicrelay.Relays(), models.DEFAULT_RELAY, models.DEFAULT_RELAY6) {
+		publicHost, _, _ := net.SplitHostPort(public)
+		if host == publicHost {
+			return "", errors.New("call and stream require a private relay, not a Croc public relay")
+		}
+	}
 	return cfg.Address, nil
 }
 
@@ -95,9 +109,8 @@ func dialRelayRoom(ctx context.Context, addr, password, room string, timeout tim
 }
 
 // ServeRelay hosts a stream session via a single Croc relay.
-// Control runs over TCP; media prefers UDP through the relay's UDP forwarder
-// and falls back to TCP on the same relay (either at startup or mid-session),
-// staying on TCP until the session ends.
+// TCP control stays on the relay. Media prefers direct UDP, then UDP relay,
+// and finally TCP on the same relay.
 func ServeRelay(ctx context.Context, code string, opts Options, publish Publisher) error {
 	if !opts.Profile.Video && !opts.Profile.Audio {
 		return errors.New("select video or audio")
@@ -132,8 +145,12 @@ func ServeRelay(ctx context.Context, code string, opts Options, publish Publishe
 	status(opts, "Authenticated via relay")
 	ctrl := &controlChannel{c: c, sendCipher: keys.controlSend, receiveCipher: keys.controlReceive, disarmCancellation: stopCtrl, conversation: opts.Conversation, relayAddress: addr, relayConfig: opts.Relay}
 
-	// Offer with UDP port 0 indicates relay mode; offer[4:36] is the host challenge for UDP relay check.
+	// The legacy reserved field is zero unless this peer offers NAT punching.
+	// Old viewers return a zero field and continue with the UDP relay setup.
 	offer := make([]byte, 36)
+	if !opts.Relay.SkipNATPunch {
+		offer[3] = relayPunchCapability
+	}
 	if opts.Profile.Video {
 		offer[0] = 1
 	}
@@ -154,14 +171,21 @@ func ServeRelay(ctx context.Context, code string, opts Options, publish Publishe
 		return errors.New("invalid stream acceptance")
 	}
 
-	// Try UDP relay path first while also listening for viewer's READY or FALLBACK_TCP.
-	relayUDPAddr, udpResolveErr := net.ResolveUDPAddr("udp", addr)
-	var udp *net.UDPConn
-	if udpResolveErr == nil {
-		udp, _ = net.ListenUDP("udp", nil)
-	}
+	udp, relayUDPAddr := relayMediaUDP(addr)
 	if udp != nil {
 		defer udp.Close()
+	}
+	var directPeer *net.UDPAddr
+	var registration []byte
+	if offer[3] == relayPunchCapability && binary.BigEndian.Uint16(accepted) == relayPunchCapability {
+		status(opts, "Trying direct UDP NAT hole punching...")
+		directPeer, registration, err = negotiatePunch(ctx, ctrl, keys, udp, relayUDPAddr, true)
+		if err != nil {
+			return err
+		}
+		if directPeer == nil {
+			status(opts, "NAT hole punching failed; trying UDP through the configured relay...")
+		}
 	}
 
 	type ctrlSignal struct {
@@ -178,7 +202,7 @@ func ServeRelay(ctx context.Context, code string, opts Options, publish Publishe
 	}()
 
 	useTCP := false
-	if udp != nil {
+	if udp != nil && directPeer == nil {
 		// Register host endpoint with UDP relay and echo viewer's PROBE.
 		hostHello := make([]byte, 64)
 		copy(hostHello, offer[4:])
@@ -207,12 +231,15 @@ func ServeRelay(ctx context.Context, code string, opts Options, publish Publishe
 				default:
 				}
 				_ = udp.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
-				n, _, e := udp.ReadFromUDP(buf)
+				n, from, e := udp.ReadFromUDP(buf)
 				if e != nil {
 					if ne, ok := e.(net.Error); ok && ne.Timeout() {
 						continue
 					}
 					return
+				}
+				if !sameAddress(from, relayUDPAddr) {
+					continue
 				}
 				kind, _, body, e := keys.udpReceive.open(buf[:n])
 				if e == nil && kind == kindProbe && len(body) == 64 && bytes.Equal(body[:32], offer[4:]) {
@@ -245,10 +272,13 @@ func ServeRelay(ctx context.Context, code string, opts Options, publish Publishe
 		if sig.err != nil {
 			return sig.err
 		}
-		if sig.kind != controlFallbackTCP {
-			return errors.New("UDP socket unavailable and viewer did not request TCP relay")
+		switch {
+		case sig.kind == controlFallbackTCP:
+			useTCP = true
+		case sig.kind == controlReady && directPeer != nil:
+		default:
+			return errors.New("unexpected stream control message during UDP setup")
 		}
-		useTCP = true
 	}
 
 	if useTCP {
@@ -320,30 +350,46 @@ func ServeRelay(ctx context.Context, code string, opts Options, publish Publishe
 	if err = ctrl.send(controlStart, nil); err != nil {
 		return err
 	}
-	status(opts, fmt.Sprintf("Streaming via UDP relay (%s): H.264 / MPEG-TS; Ctrl+C stops", addr))
+	mediaAddr := relayUDPAddr
+	if directPeer != nil {
+		mediaAddr = directPeer
+		status(opts, "Streaming via direct UDP (NAT hole punching): H.264 / MPEG-TS; Ctrl+C stops")
+	} else {
+		status(opts, fmt.Sprintf("Streaming via UDP relay (%s): H.264 / MPEG-TS; Ctrl+C stops", addr))
+	}
 
-	sink := &activeMediaSink{cipher: keys.udpSend, udp: udp, remote: relayUDPAddr}
+	sink := &activeMediaSink{cipher: keys.udpSend, udp: udp, remote: mediaAddr}
 	defer sink.Close()
 
 	// Answer mid-session UDP retry probes via UDP relay while UDP is active.
 	probeStop := make(chan struct{})
 	probeDone := make(chan struct{})
+	var onDirect atomic.Bool
+	onDirect.Store(directPeer != nil)
 	go func() {
 		defer close(probeDone)
 		pbuf := make([]byte, maxDatagram+1)
+		nextRegistration := time.Now().Add(punchKeepalive)
 		for {
 			select {
 			case <-probeStop:
 				return
 			default:
 			}
+			if onDirect.Load() && !time.Now().Before(nextRegistration) {
+				_, _ = udp.WriteToUDP(registration, relayUDPAddr)
+				nextRegistration = time.Now().Add(punchKeepalive)
+			}
 			_ = udp.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
-			n, _, e := udp.ReadFromUDP(pbuf)
+			n, from, e := udp.ReadFromUDP(pbuf)
 			if e != nil {
 				if ne, ok := e.(net.Error); ok && ne.Timeout() {
 					continue
 				}
 				return
+			}
+			if !sink.acceptsUDP(from) {
+				continue
 			}
 			kind, _, body, e := keys.udpReceive.open(pbuf[:n])
 			if e == nil && kind == kindProbe && len(body) == 64 {
@@ -354,8 +400,19 @@ func ServeRelay(ctx context.Context, code string, opts Options, publish Publishe
 	defer func() { close(probeStop); _ = sink.Close(); <-probeDone }()
 
 	var switched atomic.Bool
-	onFallback := func(kind byte, _ []byte) error {
-		if kind != controlFallbackTCP {
+	onFallback := func(kind byte, body []byte) error {
+		if len(body) != 0 {
+			return errPacket
+		}
+		if kind == controlFallbackUDPRelay {
+			if !onDirect.Swap(false) {
+				return errPacket
+			}
+			sink.useUDPRelay(relayUDPAddr)
+			status(opts, fmt.Sprintf("Direct UDP interrupted; switching to UDP relay (%s)...", addr))
+			return nil
+		}
+		if kind != controlFallbackTCP || onDirect.Load() {
 			return errors.New("unexpected fallback control message")
 		}
 		if switched.Swap(true) {
@@ -386,9 +443,7 @@ func ServeRelay(ctx context.Context, code string, opts Options, publish Publishe
 }
 
 // JoinRelay connects to a stream hosted via a single Croc relay.
-// It tries UDP through the relay first; if UDP fails at startup or drops
-// mid-session and cannot recover, it switches to TCP on the same relay and
-// keeps TCP until the session ends.
+// It tries direct UDP, then UDP through the relay, then TCP on the same relay.
 func JoinRelay(ctx context.Context, code string, opts Options, play Player) error {
 	if play == nil {
 		return errors.New("player is required")
@@ -437,47 +492,62 @@ func JoinRelay(ctx context.Context, code string, opts Options, play Player) erro
 		}
 	}
 	port := make([]byte, 2)
-	binary.BigEndian.PutUint16(port, 0)
+	punch := !opts.Relay.SkipNATPunch && binary.BigEndian.Uint16(offer[2:4]) == relayPunchCapability
+	if punch {
+		binary.BigEndian.PutUint16(port, relayPunchCapability)
+	}
 	if err = ctrl.send(controlAccept, port); err != nil {
 		return err
 	}
 
-	// Probe UDP relay first.
-	udpVerified := false
-	var udp *net.UDPConn
-	var relayUDPAddr *net.UDPAddr
+	udp, relayUDPAddr := relayMediaUDP(addr)
+	if udp != nil {
+		defer udp.Close()
+	}
+	var directPeer *net.UDPAddr
+	var registration []byte
+	if punch {
+		status(opts, "Trying direct UDP NAT hole punching...")
+		directPeer, registration, err = negotiatePunch(ctx, ctrl, keys, udp, relayUDPAddr, false)
+		if err != nil {
+			return err
+		}
+		if directPeer == nil {
+			status(opts, "NAT hole punching failed; trying UDP through the configured relay...")
+		}
+	}
+	udpVerified := directPeer != nil
 	buf := make([]byte, maxDatagram+1)
-	if resolved, e := net.ResolveUDPAddr("udp", addr); e == nil {
-		relayUDPAddr = resolved
-		if conn, e := net.ListenUDP("udp", nil); e == nil {
-			udp = conn
-			challenge := make([]byte, 64)
-			copy(challenge, offer[4:])
-			if _, e := rand.Read(challenge[32:]); e == nil {
-				if probe, e := keys.udpSend.seal(kindProbe, challenge); e == nil {
-					deadline := time.Now().Add(opts.Relay.udpStartup())
-					for time.Now().Before(deadline) && ctx.Err() == nil {
-						_ = sendUDP(udp, relayUDPAddr, probe)
-						_ = udp.SetReadDeadline(time.Now().Add(150 * time.Millisecond))
-						n, _, re := udp.ReadFromUDP(buf)
-						if re != nil {
-							if ne, ok := re.(net.Error); ok && ne.Timeout() {
-								continue
-							}
-							break
+	if udp != nil && !udpVerified {
+		challenge := make([]byte, 64)
+		copy(challenge, offer[4:])
+		if _, e := rand.Read(challenge[32:]); e == nil {
+			if probe, e := keys.udpSend.seal(kindProbe, challenge); e == nil {
+				deadline := time.Now().Add(opts.Relay.udpStartup())
+				for time.Now().Before(deadline) && ctx.Err() == nil {
+					_ = sendUDP(udp, relayUDPAddr, probe)
+					_ = udp.SetReadDeadline(time.Now().Add(150 * time.Millisecond))
+					n, from, re := udp.ReadFromUDP(buf)
+					if re != nil {
+						if ne, ok := re.(net.Error); ok && ne.Timeout() {
+							continue
 						}
-						kind, _, body, oe := keys.udpReceive.open(buf[:n])
-						if oe == nil && kind == kindProbeReply && bytes.Equal(body, challenge) {
-							udpVerified = true
-							break
-						}
+						break
+					}
+					if !sameAddress(from, relayUDPAddr) {
+						continue
+					}
+					kind, _, body, oe := keys.udpReceive.open(buf[:n])
+					if oe == nil && kind == kindProbeReply && bytes.Equal(body, challenge) {
+						udpVerified = true
+						break
 					}
 				}
 			}
-			if !udpVerified {
-				_ = udp.Close()
-				udp = nil
-			}
+		}
+		if !udpVerified {
+			_ = udp.Close()
+			udp = nil
 		}
 	}
 
@@ -562,7 +632,6 @@ func JoinRelay(ctx context.Context, code string, opts Options, play Player) erro
 	}
 
 	// UDP relay verified! Start player and stream over UDP relay with live UDP retry -> TCP relay fallback.
-	defer udp.Close()
 	playerCtx, cancelPlayer := context.WithCancel(ctx)
 	packets := make(chan []byte, 16)
 	playerReady := make(chan struct{})
@@ -612,7 +681,13 @@ func JoinRelay(ctx context.Context, code string, opts Options, play Player) erro
 		return errPacket
 	}
 	stopWatching()
-	status(opts, fmt.Sprintf("Receiving stream via UDP relay (%s); close the player or press Ctrl+C to stop", addr))
+	mediaAddr := relayUDPAddr
+	if directPeer != nil {
+		mediaAddr = directPeer
+		status(opts, "Receiving stream via direct UDP (NAT hole punching); close the player or press Ctrl+C to stop")
+	} else {
+		status(opts, fmt.Sprintf("Receiving stream via UDP relay (%s); close the player or press Ctrl+C to stop", addr))
+	}
 
 	var received atomic.Uint64
 	fallbackAck := make(chan bool, 1)
@@ -648,6 +723,8 @@ func JoinRelay(ctx context.Context, code string, opts Options, play Player) erro
 		retrying := false
 		var retryStart, lastProbe time.Time
 		var retryChallenge, retryProbe []byte
+		onDirect := directPeer != nil
+		nextRegistration := time.Now().Add(punchKeepalive)
 
 		forward := func(batch [][]byte) {
 			for _, b := range batch {
@@ -685,11 +762,24 @@ func JoinRelay(ctx context.Context, code string, opts Options, play Player) erro
 		for runCtx.Err() == nil {
 			now := time.Now()
 			forward(reorder.flush(now))
+			if onDirect && !now.Before(nextRegistration) {
+				_, _ = udp.WriteToUDP(registration, relayUDPAddr)
+				// Some NATs only refresh the peer mapping on outbound UDP.
+				// A fresh encrypted probe keeps the viewing side's mapping alive.
+				if keepalive, e := keys.udpSend.seal(kindProbe, make([]byte, 64)); e == nil {
+					_ = sendUDP(udp, mediaAddr, keepalive)
+				}
+				nextRegistration = now.Add(punchKeepalive)
+			}
 			if now.Sub(lastMedia) >= udpIdle {
 				if !retrying {
 					retrying = true
 					retryStart = now
-					status(opts, "UDP relay interrupted; retrying UDP connection...")
+					if onDirect {
+						status(opts, "Direct UDP interrupted; retrying UDP connection...")
+					} else {
+						status(opts, "UDP relay interrupted; retrying UDP connection...")
+					}
 					retryChallenge = make([]byte, 64)
 					if _, e := rand.Read(retryChallenge); e == nil {
 						retryProbe, _ = keys.udpSend.seal(kindProbe, retryChallenge)
@@ -697,10 +787,21 @@ func JoinRelay(ctx context.Context, code string, opts Options, play Player) erro
 					lastProbe = time.Time{}
 				}
 				if len(retryProbe) > 0 && (lastProbe.IsZero() || now.Sub(lastProbe) >= 250*time.Millisecond) {
-					_ = sendUDP(udp, relayUDPAddr, retryProbe)
+					_ = sendUDP(udp, mediaAddr, retryProbe)
 					lastProbe = now
 				}
 				if now.Sub(retryStart) >= udpRetry {
+					if onDirect {
+						if e := ctrl.send(controlFallbackUDPRelay, nil); e != nil {
+							return e
+						}
+						onDirect = false
+						mediaAddr = relayUDPAddr
+						status(opts, fmt.Sprintf("Direct UDP recovery failed; trying UDP relay (%s)...", addr))
+						retryStart = now
+						lastProbe = time.Time{}
+						continue
+					}
 					return tryFallbackTCP()
 				}
 			}
@@ -710,7 +811,7 @@ func JoinRelay(ctx context.Context, code string, opts Options, play Player) erro
 			default:
 			}
 			_ = udp.SetReadDeadline(time.Now().Add(10 * time.Millisecond))
-			n, _, e := udp.ReadFromUDP(buf)
+			n, from, e := udp.ReadFromUDP(buf)
 			if ne, ok := e.(net.Error); ok && ne.Timeout() {
 				forward(reorder.flush(time.Now()))
 				continue
@@ -719,7 +820,16 @@ func JoinRelay(ctx context.Context, code string, opts Options, play Player) erro
 				if runCtx.Err() != nil {
 					return runCtx.Err()
 				}
+				if onDirect {
+					if sendErr := ctrl.send(controlFallbackUDPRelay, nil); sendErr != nil {
+						return sendErr
+					}
+					onDirect = false
+				}
 				return tryFallbackTCP()
+			}
+			if !sameAddress(from, mediaAddr) {
+				continue
 			}
 			kind, seq, body, e := keys.udpReceive.open(buf[:n])
 			if e != nil {
@@ -734,7 +844,11 @@ func JoinRelay(ctx context.Context, code string, opts Options, play Player) erro
 			}
 			if retrying {
 				retrying = false
-				status(opts, "UDP relay connection restored.")
+				if onDirect {
+					status(opts, "Direct UDP connection restored.")
+				} else {
+					status(opts, "UDP relay connection restored.")
+				}
 			}
 			lastMedia = time.Now()
 			received.Add(1)

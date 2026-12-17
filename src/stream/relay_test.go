@@ -67,6 +67,11 @@ func TestResolveRelayRequiresExplicitAddress(t *testing.T) {
 	if got, err := ResolveRelayAddress(code, RelayConfig{Address: address}); err != nil || got != address {
 		t.Fatal("explicit relay was not retained", got, err)
 	}
+	for _, public := range []string{"1.getcroc.com:9009", "4.GETCROC.COM.:9009", "croc.schollz.com:9009", "croc6.schollz.com:9009"} {
+		if _, err := ResolveRelayAddress(code, RelayConfig{Address: public}); err == nil {
+			t.Fatalf("accepted public relay %s", public)
+		}
+	}
 }
 
 func TestSingleTCPRelayStream(t *testing.T) {
@@ -305,6 +310,7 @@ func TestUDPRelayStreamAndLiveFallbackToTCP(t *testing.T) {
 		Address:          relayAddr,
 		Password:         relayPass,
 		DisableLocal:     true,
+		SkipNATPunch:     true,
 		UDPStartupWindow: 2 * time.Second,
 		UDPIdleTimeout:   300 * time.Millisecond,
 		UDPRetryWindow:   350 * time.Millisecond,
