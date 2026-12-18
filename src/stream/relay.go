@@ -138,7 +138,9 @@ func ServeRelay(ctx context.Context, code string, opts Options, publish Publishe
 	stopCtrl := context.AfterFunc(ctx, func() { ctrlComm.Close() })
 	defer stopCtrl()
 
-	c, keys, err := handshakeWithRoom(ctx, ctrlComm, components, true)
+	// The relay admits the host as soon as the room is created. Give the viewer
+	// time to paste the invitation before starting the PAKE exchange deadline.
+	c, keys, err := handshakeWithRoom(ctx, ctrlComm, components, true, 5*time.Minute)
 	if err != nil {
 		return err
 	}
@@ -468,7 +470,7 @@ func JoinRelay(ctx context.Context, code string, opts Options, play Player) erro
 	stopCtrl := context.AfterFunc(ctx, func() { ctrlComm.Close() })
 	defer stopCtrl()
 
-	c, keys, err := handshakeWithRoom(ctx, ctrlComm, components, false)
+	c, keys, err := handshakeWithRoom(ctx, ctrlComm, components, false, 0)
 	if err != nil {
 		return err
 	}

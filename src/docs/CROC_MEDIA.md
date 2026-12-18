@@ -105,6 +105,8 @@ croc relay-config
 
 Lệnh trên hiển thị relay được lưu hoặc đóng sẵn. Thứ tự ưu tiên là `--relay` hoặc `CROC_RELAY`, cấu hình đã lưu, rồi mặc định của bản build. `croc relay-config --clear` xóa cấu hình lưu để bản build quay về mặc định. Khi IP công khai EC2 thay đổi, cập nhật [media_relay_defaults.go](../cli/media_relay_defaults.go) và build lại. Người vận hành muốn dùng máy chủ khác chạy `croc relay --host 0.0.0.0 --ports 9009,9010` trên máy chủ và cấp cho client một địa chỉ truy cập được. Mật khẩu relay dùng để cho phép kết nối vào máy chủ, độc lập với mã mời.
 
+Sau khi vào phòng qua relay, máy phát chờ tối đa 5 phút để nhận thông điệp SPAKE2 đầu tiên của người xem. Từ lúc nhận thông điệp đó, máy phát có 10 giây để hoàn tất bắt tay.
+
 | Dòng log | Kết luận |
 | --- | --- |
 | `Streaming via Direct UDP` | Đang gửi UDP trực tiếp trong LAN. |

@@ -13,7 +13,10 @@ import (
 	"github.com/schollz/croc/v11/src/pakekey"
 )
 
-const handshakeMarker = "croc-stream-v1\x00"
+const (
+	handshakeMarker  = "croc-stream-v1\x00"
+	handshakeTimeout = 10 * time.Second
+)
 
 var errAuthentication = errors.New("stream authentication failed; check the invitation")
 
@@ -30,10 +33,10 @@ func handshakeWithComm(ctx context.Context, c *comm.Comm, invitation string, hos
 	if err != nil {
 		return nil, channelKeys{}, err
 	}
-	return handshakeWithRoom(ctx, c, components, host)
+	return handshakeWithRoom(ctx, c, components, host, 0)
 }
 
-func handshakeWithRoom(ctx context.Context, c *comm.Comm, components codephrase.StreamComponents, host bool) (*comm.Comm, channelKeys, error) {
+func handshakeWithRoom(ctx context.Context, c *comm.Comm, components codephrase.StreamComponents, host bool, viewerWait time.Duration) (*comm.Comm, channelKeys, error) {
 	var out channelKeys
 	var err error
 	role := 0
@@ -47,15 +50,16 @@ func handshakeWithRoom(ctx context.Context, c *comm.Comm, components codephrase.
 	conn := c.Connection()
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
-	deadline := time.Now().Add(10 * time.Second)
-	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
-		deadline = d
+	deadlineAfter := func(timeout time.Duration) time.Time {
+		deadline := time.Now().Add(timeout)
+		if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+			return d
+		}
+		return deadline
 	}
-	if err := conn.SetWriteDeadline(deadline); err != nil {
-		return nil, out, err
-	}
+	deadline := deadlineAfter(handshakeTimeout)
 	send := func(b []byte) error { return c.Send(append([]byte(handshakeMarker), b...)) }
-	recv := func() ([]byte, error) {
+	recv := func(deadline time.Time) ([]byte, error) {
 		for {
 			b, e := c.ReceiveWithDeadlineLimit(deadline, 8192)
 			if e != nil {
@@ -73,10 +77,22 @@ func handshakeWithRoom(ctx context.Context, c *comm.Comm, components codephrase.
 	}
 	var x, y, salt []byte
 	if host {
-		x, err = recv()
+		firstDeadline := deadline
+		if viewerWait > 0 {
+			firstDeadline = deadlineAfter(viewerWait)
+		}
+		x, err = recv(firstDeadline)
 		if err != nil {
 			return nil, out, err
 		}
+		if viewerWait > 0 {
+			deadline = deadlineAfter(handshakeTimeout)
+		}
+	}
+	if err := conn.SetWriteDeadline(deadline); err != nil {
+		return nil, out, err
+	}
+	if host {
 		if len(x) == 0 || len(x) > 4096 || peer.Update(x) != nil {
 			return nil, out, errAuthentication
 		}
@@ -93,7 +109,7 @@ func handshakeWithRoom(ctx context.Context, c *comm.Comm, components codephrase.
 		if err = send(x); err != nil {
 			return nil, out, err
 		}
-		response, e := recv()
+		response, e := recv(deadline)
 		if e != nil {
 			return nil, out, e
 		}
@@ -122,7 +138,7 @@ func handshakeWithRoom(ctx context.Context, c *comm.Comm, components codephrase.
 			return nil, out, err
 		}
 	}
-	confirmation, err := recv()
+	confirmation, err := recv(deadline)
 	if err != nil {
 		return nil, out, err
 	}
